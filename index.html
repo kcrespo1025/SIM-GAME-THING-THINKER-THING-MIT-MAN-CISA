@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SIM — Wilds</title>
+<link rel="stylesheet" href="./css/style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.js",
+    "three/addons/": "./vendor/"
+  }
+}
+</script>
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div id="vignette"></div>
+
+  <div id="boot">
+    <div class="boot-inner">
+      <div class="boot-title">SIM</div>
+      <div class="boot-sub" id="boot-sub">wiring the bench…</div>
+      <div class="boot-bar"><i id="boot-fill"></i></div>
+    </div>
+  </div>
+
+  <div id="hud" class="hidden">
+    <div class="hud-row"><span class="k">state</span><span class="v" id="hud-state">idle</span></div>
+    <div class="hud-row"><span class="k">speed</span><span class="v" id="hud-speed">0.00 m/s</span></div>
+    <div class="hud-row"><span class="k">ground</span><span class="v" id="hud-ground">yes</span></div>
+    <div class="hud-row"><span class="k">fps</span><span class="v" id="hud-fps">–</span></div>
+    <div class="hud-sep"></div>
+    <div class="hud-row"><span class="k">playing</span><span class="v" id="hud-character">—</span></div>
+    <div class="hud-row"><span class="k">buddy</span><span class="v" id="hud-buddy">idle</span></div>
+    <div class="hud-row"><span class="k">bones</span><span class="v" id="hud-bones">–</span></div>
+  </div>
+
+  <div id="help" class="hidden">
+    <div><b>WASD / Arrows</b> move &nbsp;·&nbsp; <b>E</b> interact nearby</div>
+    <div><b>Shift</b> sprint &nbsp;·&nbsp; <b>C</b> crouch &nbsp;·&nbsp; <b>Space</b> jump</div>
+    <div><b>Click</b> lock mouse &nbsp;·&nbsp; <b>Drag</b> look &nbsp;·&nbsp; <b>Scroll</b> zoom</div>
+    <div><b>Esc / P</b> pause &amp; settings &nbsp;·&nbsp; <b>R</b> reset &nbsp;·&nbsp; <b>H</b> hide UI</div>
+    <div class="touch-only" style="margin-top:4px;color:#e6c17a"><b>Left drag</b> move &nbsp;·&nbsp; <b>Right drag</b> look</div>
+  </div>
+
+  <button id="jump-btn" class="hidden touch-only" title="Jump">↑</button>
+  <button id="interact-btn" class="hidden touch-only" title="Interact">Interact</button>
+  <div id="interaction-prompt" class="interaction-prompt hidden" aria-live="polite">
+    <kbd>E</kbd><span id="interaction-label"></span>
+  </div>
+
+  <div id="village-show" class="overlay hidden" aria-hidden="true">
+    <section class="show-card" role="dialog" aria-modal="true" aria-labelledby="show-title">
+      <div class="show-kicker">THE VILLAGE HOST ASKS</div>
+      <h1 id="show-title">Four questions. One prize.</h1>
+      <p id="show-progress" class="show-progress"></p>
+      <p id="show-question" class="show-question"></p>
+      <div id="show-answers" class="show-answers"></div>
+      <p id="show-feedback" class="show-feedback" role="status" aria-live="polite"></p>
+      <div class="show-footer">
+        <span>Choose an answer · 1–4 also work · unlimited tries</span>
+        <button id="show-close" class="show-close" type="button">Leave the show</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="pause" class="overlay hidden" aria-hidden="true">
+    <div class="pause-card" role="dialog" aria-modal="true" aria-label="Pause menu">
+      <div class="pause-head">
+        <div>
+          <div class="pause-kicker">SIMULATION PAUSED</div>
+          <div class="pause-title">Pause</div>
+        </div>
+        <div class="pause-status" id="pause-status">—</div>
+      </div>
+
+      <div class="pause-tabs" role="tablist">
+        <button class="tab active" data-tab="menu" role="tab">Menu</button>
+        <button class="tab" data-tab="settings" role="tab">Settings</button>
+        <button class="tab" data-tab="environment" role="tab">Environment</button>
+        <button class="tab" data-tab="controls" role="tab">Controls</button>
+      </div>
+
+      <div class="pause-body">
+        <section class="tab-pane active" data-pane="menu">
+          <button id="btn-resume" class="big-btn primary">Resume <span>Esc</span></button>
+          <div class="menu-grid">
+            <button id="btn-settings" class="big-btn">Settings</button>
+            <button id="btn-reset" class="big-btn">Reset position</button>
+          </div>
+          <div class="playing-as">
+            <span>Playing as <b id="pause-character">—</b></span>
+            <span id="pause-companion">—</span>
+          </div>
+          <p class="menu-blurb">
+            Explore the meadow, follow the trail into the woods, and tune the world to your machine.
+            Everything in Settings applies instantly.
+          </p>
+        </section>
+
+        <section class="tab-pane" data-pane="settings">
+          <div class="settings-grid">
+            <div class="setting wide">
+              <label for="set-player">Playable character</label>
+              <select id="set-player"></select>
+              <div class="setting-note" id="note-player"></div>
+            </div>
+            <div class="setting">
+              <label for="set-companion">Companion</label>
+              <select id="set-companion"></select>
+            </div>
+            <div class="setting">
+              <label for="set-quality">Graphics quality</label>
+              <select id="set-quality"></select>
+            </div>
+            <div class="setting">
+              <label for="set-scale">Render scale <output id="out-scale">100%</output></label>
+              <input id="set-scale" type="range" min="50" max="100" step="5" />
+            </div>
+            <div class="setting">
+              <label for="set-foliage">Foliage density <output id="out-foliage">100%</output></label>
+              <input id="set-foliage" type="range" min="20" max="160" step="10" />
+            </div>
+            <div class="setting">
+              <label for="set-fov">Field of view <output id="out-fov">62°</output></label>
+              <input id="set-fov" type="range" min="50" max="85" step="1" />
+            </div>
+            <div class="setting">
+              <label for="set-sens">Mouse sensitivity <output id="out-sens">1.0×</output></label>
+              <input id="set-sens" type="range" min="35" max="220" step="5" />
+            </div>
+            <div class="setting row">
+              <label for="set-shadows">Shadows</label>
+              <input id="set-shadows" type="checkbox" />
+            </div>
+            <div class="setting row">
+              <label for="set-invert">Invert mouse Y</label>
+              <input id="set-invert" type="checkbox" />
+            </div>
+            <div class="setting row">
+              <label for="set-hud">Show HUD</label>
+              <input id="set-hud" type="checkbox" />
+            </div>
+            <div class="setting row">
+              <label for="set-help">Show control hints</label>
+              <input id="set-help" type="checkbox" />
+            </div>
+          </div>
+          <div class="settings-foot">
+            <span>Settings save automatically.</span>
+            <button id="btn-defaults" class="text-btn">Reset defaults</button>
+          </div>
+        </section>
+
+        <section class="tab-pane" data-pane="environment">
+          <div class="settings-grid">
+            <div class="setting wide">
+              <label for="set-time">Time of day <output id="out-time">9:00 AM</output></label>
+              <input id="set-time" type="range" min="500" max="2000" step="25" />
+            </div>
+            <div class="setting">
+              <label for="set-sun-intensity">Sun intensity <output id="out-sun-intensity">1.00×</output></label>
+              <input id="set-sun-intensity" type="range" min="20" max="180" step="5" />
+            </div>
+            <div class="setting">
+              <label for="set-fog-density">Atmospheric fog <output id="out-fog-density">0.0030</output></label>
+              <input id="set-fog-density" type="range" min="50" max="800" step="10" />
+            </div>
+            <div class="setting">
+              <label for="set-cloud-cover">Cloud cover <output id="out-cloud-cover">72%</output></label>
+              <input id="set-cloud-cover" type="range" min="0" max="150" step="1" />
+            </div>
+            <div class="setting">
+              <label for="set-exposure">Exposure <output id="out-exposure">1.06</output></label>
+              <input id="set-exposure" type="range" min="65" max="150" step="1" />
+            </div>
+            <div class="setting row">
+              <label for="set-god-rays">God rays</label>
+              <input id="set-god-rays" type="checkbox" />
+            </div>
+            <div class="setting">
+              <label for="set-god-ray-intensity">Ray strength <output id="out-god-ray-intensity">0.65×</output></label>
+              <input id="set-god-ray-intensity" type="range" min="0" max="160" step="5" />
+            </div>
+          </div>
+          <p class="menu-blurb">Lighting, sky, fog, and rays update instantly and save automatically.</p>
+        </section>
+
+        <section class="tab-pane" data-pane="controls">
+          <div class="controls-grid">
+            <div><span>Move</span><b>W A S D / Arrows</b></div>
+            <div><span>Look</span><b>Mouse / drag</b></div>
+            <div><span>Sprint</span><b>Shift</b></div>
+            <div><span>Crouch</span><b>C / Ctrl</b></div>
+            <div><span>Jump</span><b>Space</b></div>
+            <div><span>Interact</span><b>E / touch button</b></div>
+            <div><span>Zoom</span><b>Scroll wheel</b></div>
+            <div><span>Pause &amp; settings</span><b>Esc / P</b></div>
+            <div><span>Reset position</span><b>R</b></div>
+            <div><span>Hide interface</span><b>H</b></div>
+            <div><span>Pointer lock</span><b>Click the world</b></div>
+          </div>
+          <p class="menu-blurb">
+            On touch screens, the left half of the screen is a virtual stick and the right half looks around.
+          </p>
+        </section>
+      </div>
+
+      <div class="pause-foot">
+        <span>SIM · Wilds</span>
+        <span>v2.0 · outdoor build</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="hidden"></div>
+
+  <div id="err" class="hidden"></div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

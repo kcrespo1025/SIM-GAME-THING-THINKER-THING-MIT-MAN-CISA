@@ -1,0 +1,14 @@
+Rustic village assets by Quaternius
+
+Medieval Village Pack:
+https://quaternius.com/packs/medievalvillage.html
+
+RPG Character Pack:
+https://quaternius.com/packs/rpgcharacters.html
+Used characters: Ranger, Rogue, Cleric, Monk, Warrior, and Wizard.
+
+Both packs are released under CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The original license notices are preserved in village-license.txt and
+characters-license.txt.
