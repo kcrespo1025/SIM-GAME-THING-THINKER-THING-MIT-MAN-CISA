@@ -25,7 +25,7 @@
   <p id="load-status" role="status">Loading SIM from GitHub…</p>
   <script>
     (async () => {
-      const base = 'https://fastly.jsdelivr.net/gh/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA@eb8cd755f4e0e71b57e73b4989ffab1a2a784e40/';
+      const base = 'https://raw.githubusercontent.com/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA/eb8cd755f4e0e71b57e73b4989ffab1a2a784e40/';
       const [pageResponse, cssResponse] = await Promise.all([
         fetch(`${base}index.html`),
         fetch(`${base}css/style.css`),
@@ -45,13 +45,78 @@
         throw new Error('Could not set the remote game asset path.');
       }
 
+      const moduleLoader = `<script type="module">
+        const runtimeBase = ${JSON.stringify(base)};
+        const moduleUrls = new Map();
+        const importPattern = /(?:^|\\n)\\s*(?:import|export)\\s+(?:[^;'"]*?\\s+from\\s*)?(["'])([^"']+)\\1\\s*;?/gm;
+
+        async function createModuleUrl(moduleUrl) {
+          if (moduleUrls.has(moduleUrl)) return moduleUrls.get(moduleUrl);
+
+          const pendingUrl = (async () => {
+            const response = await fetch(moduleUrl);
+            if (!response.ok) {
+              throw new Error(\`Could not load game code (\${response.status}): \${moduleUrl}\`);
+            }
+
+            let source = await response.text();
+            const imports = [];
+            importPattern.lastIndex = 0;
+            let match;
+            while ((match = importPattern.exec(source)) !== null) {
+              const specifier = match[2];
+              const dependencyUrl = specifier === 'three'
+                ? new URL('vendor/three.module.js', runtimeBase).href
+                : new URL(specifier, moduleUrl).href;
+              imports.push({
+                start: match.index,
+                original: match[0],
+                specifier,
+                dependencyUrl,
+              });
+            }
+
+            const replacements = await Promise.all(imports.map(async (item) => ({
+              ...item,
+              blobUrl: await createModuleUrl(item.dependencyUrl),
+            })));
+            for (let i = replacements.length - 1; i >= 0; i--) {
+              const item = replacements[i];
+              const replacement = item.original.replace(item.specifier, item.blobUrl);
+              source = source.slice(0, item.start) + replacement
+                + source.slice(item.start + item.original.length);
+            }
+
+            return URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+          })();
+          moduleUrls.set(moduleUrl, pendingUrl);
+          return pendingUrl;
+        }
+
+        try {
+          await import(await createModuleUrl(new URL('src/main.js', runtimeBase).href));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const errorElement = document.getElementById('err');
+          errorElement.textContent =
+            \`Could not load the game from GitHub. Ask your network administrator to allow raw.githubusercontent.com. \${message}\`;
+          errorElement.classList.remove('hidden');
+          console.error(error);
+        }
+      <\/script>`;
+      const moduleScript = /<script type="module" src="\.\/src\/main\.js"><\/script>/;
+      if (!moduleScript.test(html)) {
+        throw new Error('Could not find the game module entry point.');
+      }
+      html = html.replace(moduleScript, moduleLoader);
+
       document.open();
       document.write(html);
       document.close();
     })().catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       document.getElementById('load-status').textContent =
-        `Could not reach the game's asset host (fastly.jsdelivr.net). Ask your network administrator to allow it, or use an approved network. This launcher does not bypass network restrictions. Details: ${message}`;
+        `Could not reach GitHub's raw asset host (raw.githubusercontent.com). Ask your network administrator to allow it, or use an approved network. This launcher does not bypass network restrictions. Details: ${message}`;
       console.error(error);
     });
   </script>
