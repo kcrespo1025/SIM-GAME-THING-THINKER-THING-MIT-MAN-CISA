@@ -158,14 +158,10 @@ function closestWaterChannel(x, z) {
 }
 
 function lakeDistance(x, z) {
-  const nx = (x - WATER_LAKE.x) / WATER_LAKE.radiusX;
-  const nz = (z - WATER_LAKE.z) / WATER_LAKE.radiusZ;
-  const angle = Math.atan2(nz, nx);
-  const shoreline = 1
-    + 0.055 * Math.sin(angle * 5 + 0.7)
-    + 0.026 * Math.sin(angle * 9 - 1.4)
-    + 0.018 * Math.cos(angle * 13 + 0.2);
-  return Math.hypot(nx, nz) / shoreline;
+  return Math.hypot(
+    (x - WATER_LAKE.x) / WATER_LAKE.radiusX,
+    (z - WATER_LAKE.z) / WATER_LAKE.radiusZ
+  );
 }
 
 function inWater(x, z) {
@@ -2029,12 +2025,12 @@ export class World {
       };
       const material = new THREE.MeshPhysicalMaterial({
         color: 0x607a6d,
-        roughness: 0.2,
+        roughness: 0.25,
         metalness: 0,
-        specularIntensity: 0.32,
+        specularIntensity: 0.26,
         specularColor: 0xa6c2bd,
-        clearcoat: 0.12,
-        clearcoatRoughness: 0.16,
+        clearcoat: 0.08,
+        clearcoatRoughness: 0.2,
         transparent: false,
         opacity: 1,
         depthWrite: true,
@@ -2081,23 +2077,23 @@ export class World {
               }
             }
               float waveA = sin(dot(waterCoords, vec2(0.62, 0.78)) * 19.0
-                + uWaterTime * 0.48) * 0.05;
+                + uWaterTime * 0.48) * 0.035;
               float waveB = sin(dot(waterCoords, vec2(-0.88, 0.47)) * 34.0
-                - uWaterTime * 0.36) * 0.02;
+                - uWaterTime * 0.36) * 0.014;
               float waveC = sin(dot(waterCoords, vec2(0.97, -0.24)) * 64.0
-                + uWaterTime * 0.29) * 0.005;
+                + uWaterTime * 0.29) * 0.003;
               float waveDx = cos(dot(waterCoords, vec2(0.62, 0.78)) * 19.0
-                + uWaterTime * 0.48) * 0.05225 * 0.62
+                + uWaterTime * 0.48) * 0.036575 * 0.62
                 + cos(dot(waterCoords, vec2(-0.88, 0.47)) * 34.0
-                - uWaterTime * 0.36) * 0.0374 * -0.88
+                - uWaterTime * 0.36) * 0.02618 * -0.88
                 + cos(dot(waterCoords, vec2(0.97, -0.24)) * 64.0
-                + uWaterTime * 0.29) * 0.0176 * 0.97;
+                + uWaterTime * 0.29) * 0.01056 * 0.97;
               float waveDz = cos(dot(waterCoords, vec2(0.62, 0.78)) * 19.0
-                + uWaterTime * 0.48) * 0.05225 * 0.78
+                + uWaterTime * 0.48) * 0.036575 * 0.78
                 + cos(dot(waterCoords, vec2(-0.88, 0.47)) * 34.0
-                - uWaterTime * 0.36) * 0.0374 * 0.47
+                - uWaterTime * 0.36) * 0.02618 * 0.47
                 + cos(dot(waterCoords, vec2(0.97, -0.24)) * 64.0
-                + uWaterTime * 0.29) * 0.0176 * -0.24;
+                + uWaterTime * 0.29) * 0.01056 * -0.24;
               float rippleScale = uWaterSimulationEnabled * 2.4;
               vec3 worldNormal = normalize(vec3(
                 -waveDx - waterInfo.b * rippleScale,
@@ -2148,10 +2144,10 @@ export class World {
                 + uWaterTime * 1.15;
               float ripplePhaseB = dot(vWaterCoords, vec2(-37.0, 69.0))
                 - uWaterTime * 0.82;
-              float rippleSlopeX = cos(ripplePhaseA) * 0.075
-                + cos(ripplePhaseB) * 0.06;
-              float rippleSlopeZ = sin(ripplePhaseA) * 0.055
-                - sin(ripplePhaseB) * 0.065;
+              float rippleSlopeX = cos(ripplePhaseA) * 0.04
+                + cos(ripplePhaseB) * 0.03;
+              float rippleSlopeZ = sin(ripplePhaseA) * 0.03
+                - sin(ripplePhaseB) * 0.035;
               normal = normalize(vWaterSurfaceNormal
                 + vWaterTangentX * rippleSlopeX + vWaterTangentZ * rippleSlopeZ);
             `
@@ -2160,7 +2156,7 @@ export class World {
             '#include <opaque_fragment>',
             `vec4 waterReflectCoord = uWaterReflectionMatrix * vec4(vWaterWorldPosition, 1.0);
               vec2 waterReflectUv = waterReflectCoord.xy / max(waterReflectCoord.w, 0.0001);
-            waterReflectUv += vWaterSimNormal * 0.018 + normal.xy * 0.075;
+            waterReflectUv += vWaterSimNormal * 0.018 + normal.xy * 0.03;
               float waterInBounds = step(0.0, waterReflectUv.x) * step(waterReflectUv.x, 1.0)
                 * step(0.0, waterReflectUv.y) * step(waterReflectUv.y, 1.0);
               vec2 waterBlur = vec2(0.0016, 0.0016) * (0.45 + vWaterShore * 0.55);
@@ -2175,7 +2171,7 @@ export class World {
                 0.0,
                 1.0
               );
-              vec2 waterDistortion = normal.xy * vec2(0.07, 0.055);
+              vec2 waterDistortion = normal.xy * vec2(0.035, 0.028);
               vec3 waterRefraction = texture2D(
                 uWaterRefraction,
                 clamp(vWaterScreenUv + waterDistortion, 0.001, 0.999)
@@ -2194,7 +2190,7 @@ export class World {
             `
           );
       };
-      material.customProgramCacheKey = () => 'village-water-pbr-reflection-v3';
+      material.customProgramCacheKey = () => 'village-water-pbr-reflection-v4';
       material.userData.waterUniforms = uniforms;
       material.userData.waterSimulationUniform = uniforms.simulation;
       material.userData.waterSimulationEnabledUniform = uniforms.simulationEnabled;
@@ -2220,10 +2216,13 @@ export class World {
       for (let ix = 0; ix <= lakeSegmentsX; ix++) {
         const x = WATER_LAKE.x - WATER_LAKE.radiusX + lakeWidth * ix / lakeSegmentsX;
         const radius = lakeDistance(x, z);
-        const waterUv = simUv(x, z);
-        lakePositions.push(x, WATER_LAKE.level, z);
+        const boundaryScale = radius > 1 ? 1 / radius : 1;
+        const waterX = WATER_LAKE.x + (x - WATER_LAKE.x) * boundaryScale;
+        const waterZ = WATER_LAKE.z + (z - WATER_LAKE.z) * boundaryScale;
+        const waterUv = simUv(waterX, waterZ);
+        lakePositions.push(waterX, WATER_LAKE.level, waterZ);
         lakeShore.push(clamp(1 - radius, 0, 1));
-        lakeCoordinates.push(x * 0.055, z * 0.055);
+        lakeCoordinates.push(waterX * 0.055, waterZ * 0.055);
         lakeSimCoordinates.push(waterUv[0], waterUv[1]);
         if (ix === lakeSegmentsX || iz === lakeSegmentsZ) continue;
 
