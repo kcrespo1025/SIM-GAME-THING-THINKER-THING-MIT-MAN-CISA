@@ -25,7 +25,7 @@
   <p id="load-status" role="status">Loading SIM from GitHub…</p>
   <script>
     (async () => {
-      const base = 'https://fastly.jsdelivr.net/gh/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA@119ae04/';
+      const base = 'https://fastly.jsdelivr.net/gh/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA@415eba0/';
       const [pageResponse, cssResponse] = await Promise.all([
         fetch(`${base}index.html`),
         fetch(`${base}css/style.css`),
@@ -49,8 +49,9 @@
       document.write(html);
       document.close();
     })().catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
       document.getElementById('load-status').textContent =
-        `Could not load SIM from GitHub: ${error.message}`;
+        `Could not reach the game's asset host (fastly.jsdelivr.net). Ask your network administrator to allow it, or use an approved network. This launcher does not bypass network restrictions. Details: ${message}`;
       console.error(error);
     });
   </script>
