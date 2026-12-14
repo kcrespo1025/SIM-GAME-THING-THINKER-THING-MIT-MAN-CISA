@@ -5,23 +5,54 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SIM — Wilds</title>
   <style>
-    html, body, iframe {
+    html, body {
       width: 100%;
       height: 100%;
       margin: 0;
       border: 0;
       overflow: hidden;
     }
-    body { background: #101714; }
-    iframe { display: block; }
+    body {
+      display: grid;
+      place-items: center;
+      background: #101714;
+      color: #e6c17a;
+      font: 16px Georgia, serif;
+    }
   </style>
 </head>
 <body>
-  <iframe
-    src="https://cdn.jsdelivr.net/gh/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA@main/index.html"
-    title="SIM — Wilds"
-    allow="autoplay; fullscreen; gamepad; pointer-lock"
-    allowfullscreen
-  ></iframe>
+  <p id="load-status" role="status">Loading SIM from GitHub…</p>
+  <script>
+    (async () => {
+      const base = 'https://fastly.jsdelivr.net/gh/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA@119ae04/';
+      const [pageResponse, cssResponse] = await Promise.all([
+        fetch(`${base}index.html`),
+        fetch(`${base}css/style.css`),
+      ]);
+      if (!pageResponse.ok || !cssResponse.ok) {
+        throw new Error(`GitHub returned ${pageResponse.status}/${cssResponse.status}.`);
+      }
+
+      let html = await pageResponse.text();
+      const css = await cssResponse.text();
+      html = html.replace('<head>', `<head><base href="${base}">`);
+      html = html.replace(
+        '<link rel="stylesheet" href="./css/style.css" />',
+        `<style>${css}</style>`
+      );
+      if (!html.includes('<base href="')) {
+        throw new Error('Could not set the remote game asset path.');
+      }
+
+      document.open();
+      document.write(html);
+      document.close();
+    })().catch((error) => {
+      document.getElementById('load-status').textContent =
+        `Could not load SIM from GitHub: ${error.message}`;
+      console.error(error);
+    });
+  </script>
 </body>
 </html>
