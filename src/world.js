@@ -22,26 +22,39 @@ const WATER_LAKE = {
 const WATER_CHANNELS = [
   {
     name: 'village-river',
-    width: 2.7,
+    width: 1.8,
     bank: 3.2,
     points: [
-      [-38, 18, 0.12], [-38, 5, -0.02], [-38, -10, -0.22],
-      [-38, -22, -0.88], [-38, -30, -1.5], [-38, -40, -2.7],
-      [-38, -45, -3.35], [-38, -55, -4.1], [-38, -70, -4.15],
-      [-37, -82, -4.25], [-36, -92, -4.5], [-34, -100, -4.8],
+      [-38, 18, 0.12], [-38, 8, 0.04], [-40, -2, -0.08],
+      [-41, -12, -0.28], [-40, -22, -0.88], [-37, -30, -1.5],
+      [-35, -38, -2.5], [-35, -45, -3.35], [-38, -53, -3.9],
+      [-40, -62, -4.1], [-40, -70, -4.15], [-38, -78, -4.2],
+      [-37, -86, -4.3], [-36, -92, -4.5], [-34, -100, -4.8],
       [-31, -108, -5.05], [-30, -112, -5.3],
     ],
   },
   {
     name: 'village-creek',
-    width: 1.35,
+    width: 0.95,
     bank: 2.6,
     points: [
-      [-52, -91, -4.3], [-45, -98, -4.62], [-37, -106, -5.02],
+      [-52, -91, -4.3], [-49, -94, -4.42], [-45, -98, -4.62],
+      [-41, -101, -4.8], [-37, -106, -5.02], [-33, -110, -5.2],
       [-30, -112, -5.3],
     ],
   },
 ];
+
+for (const channel of WATER_CHANNELS) {
+  const curve = new THREE.CatmullRomCurve3(
+    channel.points.map(([x, z, y]) => new THREE.Vector3(x, y, z)),
+    false,
+    'catmullrom',
+    0.35
+  );
+  const divisions = Math.max(channel.points.length * 8, Math.ceil(curve.getLength() / 1.6));
+  channel.path = curve.getPoints(divisions).map(({ x, y, z }) => [x, z, y]);
+}
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const smoothstep = (a, b, x) => {
@@ -120,9 +133,9 @@ function closestWaterChannel(x, z) {
 
   let closest = null;
   for (const channel of WATER_CHANNELS) {
-    for (let i = 1; i < channel.points.length; i++) {
-      const [x0, z0, y0] = channel.points[i - 1];
-      const [x1, z1, y1] = channel.points[i];
+    for (let i = 1; i < channel.path.length; i++) {
+      const [x0, z0, y0] = channel.path[i - 1];
+      const [x1, z1, y1] = channel.path[i];
       const dx = x1 - x0;
       const dz = z1 - z0;
       const lengthSq = dx * dx + dz * dz;
@@ -2016,12 +2029,12 @@ export class World {
       };
       const material = new THREE.MeshPhysicalMaterial({
         color: 0x607a6d,
-        roughness: 0.12,
+        roughness: 0.2,
         metalness: 0,
-        specularIntensity: 0.55,
+        specularIntensity: 0.32,
         specularColor: 0xa6c2bd,
-        clearcoat: 0.24,
-        clearcoatRoughness: 0.08,
+        clearcoat: 0.12,
+        clearcoatRoughness: 0.16,
         transparent: false,
         opacity: 1,
         depthWrite: true,
@@ -2067,24 +2080,24 @@ export class World {
                 waterInfo = texture2D(uWaterSimulation, simUv);
               }
             }
-              float waveA = sin(dot(waterCoords, vec2(0.62, 0.78)) * 11.0
-                + uWaterTime * 0.48) * 0.09;
-              float waveB = sin(dot(waterCoords, vec2(-0.88, 0.47)) * 24.0
-                - uWaterTime * 0.36) * 0.042;
-              float waveC = sin(dot(waterCoords, vec2(0.97, -0.24)) * 52.0
-                + uWaterTime * 0.29) * 0.008;
-              float waveDx = cos(dot(waterCoords, vec2(0.62, 0.78)) * 11.0
-                + uWaterTime * 0.48) * 0.0545 * 0.62
-                + cos(dot(waterCoords, vec2(-0.88, 0.47)) * 24.0
-                - uWaterTime * 0.36) * 0.0554 * -0.88
-                + cos(dot(waterCoords, vec2(0.97, -0.24)) * 52.0
-                + uWaterTime * 0.29) * 0.022 * 0.97;
-              float waveDz = cos(dot(waterCoords, vec2(0.62, 0.78)) * 11.0
-                + uWaterTime * 0.48) * 0.0545 * 0.78
-                + cos(dot(waterCoords, vec2(-0.88, 0.47)) * 24.0
-                - uWaterTime * 0.36) * 0.0554 * 0.47
-                + cos(dot(waterCoords, vec2(0.97, -0.24)) * 52.0
-                + uWaterTime * 0.29) * 0.022 * -0.24;
+              float waveA = sin(dot(waterCoords, vec2(0.62, 0.78)) * 19.0
+                + uWaterTime * 0.48) * 0.05;
+              float waveB = sin(dot(waterCoords, vec2(-0.88, 0.47)) * 34.0
+                - uWaterTime * 0.36) * 0.02;
+              float waveC = sin(dot(waterCoords, vec2(0.97, -0.24)) * 64.0
+                + uWaterTime * 0.29) * 0.005;
+              float waveDx = cos(dot(waterCoords, vec2(0.62, 0.78)) * 19.0
+                + uWaterTime * 0.48) * 0.05225 * 0.62
+                + cos(dot(waterCoords, vec2(-0.88, 0.47)) * 34.0
+                - uWaterTime * 0.36) * 0.0374 * -0.88
+                + cos(dot(waterCoords, vec2(0.97, -0.24)) * 64.0
+                + uWaterTime * 0.29) * 0.0176 * 0.97;
+              float waveDz = cos(dot(waterCoords, vec2(0.62, 0.78)) * 19.0
+                + uWaterTime * 0.48) * 0.05225 * 0.78
+                + cos(dot(waterCoords, vec2(-0.88, 0.47)) * 34.0
+                - uWaterTime * 0.36) * 0.0374 * 0.47
+                + cos(dot(waterCoords, vec2(0.97, -0.24)) * 64.0
+                + uWaterTime * 0.29) * 0.0176 * -0.24;
               float rippleScale = uWaterSimulationEnabled * 2.4;
               vec3 worldNormal = normalize(vec3(
                 -waveDx - waterInfo.b * rippleScale,
@@ -2173,7 +2186,7 @@ export class World {
               vec3 waterBody = mix(shallowWater, deepWater, waterDepth);
               outgoingLight = mix(waterRefraction, outgoingLight, 0.62);
               outgoingLight = mix(outgoingLight, waterBody, 0.34);
-              float waterFresnel = 0.12 + pow(1.0 - waterFacing, 5.0) * 0.82;
+              float waterFresnel = 0.07 + pow(1.0 - waterFacing, 5.0) * 0.82;
               float waterReflectionMix = waterFresnel * uWaterReflectionStrength
                 * waterInBounds * 0.9;
               outgoingLight = mix(outgoingLight, waterReflection, waterReflectionMix);
@@ -2189,7 +2202,7 @@ export class World {
     };
 
     const lakeMaterial = createWaterMaterial(1);
-    const channelMaterial = createWaterMaterial(0);
+    const channelMaterial = createWaterMaterial(0.3);
     this.waterMaterials = [lakeMaterial, channelMaterial];
     this.waterMeshes = [];
 
@@ -2235,24 +2248,37 @@ export class World {
       lakeMaterial
     );
     lake.name = 'village-lake';
-    lake.renderOrder = 2;
+    lake.renderOrder = 3;
     this.scene.add(lake);
     this.waterMeshes.push(lake);
 
     for (const channel of WATER_CHANNELS) {
-      const samples = [];
-      const stepsPerSegment = 6;
-      for (let i = 1; i < channel.points.length; i++) {
-        const from = channel.points[i - 1];
-        const to = channel.points[i];
-        for (let step = i === 1 ? 0 : 1; step <= stepsPerSegment; step++) {
-          const t = step / stepsPerSegment;
-          samples.push({
-            x: from[0] + (to[0] - from[0]) * t,
-            z: from[1] + (to[1] - from[1]) * t,
-            y: from[2] + (to[2] - from[2]) * t,
-          });
+      const samples = channel.path.map(([x, z, y]) => ({ x, z, y }));
+      const lakeEntry = samples.findIndex(
+        (sample, index) => index > 0 && lakeDistance(sample.x, sample.z) <= 1
+      );
+      if (lakeEntry !== -1) {
+        const outside = samples[lakeEntry - 1];
+        const inside = samples[lakeEntry];
+        let low = 0;
+        let high = 1;
+        for (let iteration = 0; iteration < 12; iteration++) {
+          const middle = (low + high) * 0.5;
+          const x = outside.x + (inside.x - outside.x) * middle;
+          const z = outside.z + (inside.z - outside.z) * middle;
+          if (lakeDistance(x, z) <= 1) high = middle;
+          else low = middle;
         }
+        samples.length = lakeEntry;
+        samples.push({
+          x: outside.x + (inside.x - outside.x) * high,
+          z: outside.z + (inside.z - outside.z) * high,
+          y: WATER_LAKE.level,
+        });
+      }
+      for (const sample of samples) {
+        const merge = 1 - smoothstep(1, 1.7, lakeDistance(sample.x, sample.z));
+        sample.y += (WATER_LAKE.level - sample.y) * merge;
       }
 
       const positions = [];
@@ -3189,7 +3215,11 @@ export class World {
       this.waterRefractionTarget.setSize(reflectionWidth, reflectionHeight);
     }
 
-    const level = WATER_LAKE.level;
+    const nearbyChannel = closestWaterChannel(camera.position.x, camera.position.z);
+    const level = lakeVisible || !nearbyChannel
+      ? WATER_LAKE.level
+      : nearbyChannel.level;
+    this.waterReflectionPlane.constant = level;
     if (!this.waterReflectionCamera) this.waterReflectionCamera = camera.clone();
     const reflectionCamera = this.waterReflectionCamera;
     const reflectedPosition = new THREE.Vector3(
@@ -3238,7 +3268,7 @@ export class World {
       renderer.clear();
       renderer.render(this.scene, camera);
 
-      if (lakeVisible) {
+      if (anyWaterVisible) {
         renderer.clippingPlanes = [this.waterReflectionPlane];
         renderer.localClippingEnabled = true;
         renderer.setRenderTarget(this.waterReflectionTarget);
