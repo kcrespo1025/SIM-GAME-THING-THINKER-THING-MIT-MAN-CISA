@@ -2147,11 +2147,7 @@ export class World {
             '#include <opaque_fragment>',
             `vec4 waterReflectCoord = uWaterReflectionMatrix * vec4(vWaterWorldPosition, 1.0);
               vec2 waterReflectUv = waterReflectCoord.xy / max(waterReflectCoord.w, 0.0001);
-              waterReflectUv += vWaterSimNormal * 0.018
-                + vec2(
-                  sin(vWaterCoords.x * 0.7 + uWaterTime * 0.55),
-                  cos(vWaterCoords.y * 0.8 - uWaterTime * 0.42)
-                ) * 0.0015;
+            waterReflectUv += vWaterSimNormal * 0.018 + normal.xy * 0.075;
               float waterInBounds = step(0.0, waterReflectUv.x) * step(waterReflectUv.x, 1.0)
                 * step(0.0, waterReflectUv.y) * step(waterReflectUv.y, 1.0);
               vec2 waterBlur = vec2(0.0016, 0.0016) * (0.45 + vWaterShore * 0.55);
@@ -2166,7 +2162,7 @@ export class World {
                 0.0,
                 1.0
               );
-              vec2 waterDistortion = vWaterSurfaceNormal.xz * vec2(0.055, 0.042);
+              vec2 waterDistortion = normal.xy * vec2(0.07, 0.055);
               vec3 waterRefraction = texture2D(
                 uWaterRefraction,
                 clamp(vWaterScreenUv + waterDistortion, 0.001, 0.999)
@@ -2177,7 +2173,7 @@ export class World {
               vec3 waterBody = mix(shallowWater, deepWater, waterDepth);
               outgoingLight = mix(waterRefraction, outgoingLight, 0.62);
               outgoingLight = mix(outgoingLight, waterBody, 0.34);
-              float waterFresnel = 0.06 + pow(1.0 - waterFacing, 5.0) * 0.82;
+              float waterFresnel = 0.12 + pow(1.0 - waterFacing, 5.0) * 0.82;
               float waterReflectionMix = waterFresnel * uWaterReflectionStrength
                 * waterInBounds * 0.9;
               outgoingLight = mix(outgoingLight, waterReflection, waterReflectionMix);
@@ -2185,7 +2181,7 @@ export class World {
             `
           );
       };
-      material.customProgramCacheKey = () => 'village-water-pbr-reflection-v2';
+      material.customProgramCacheKey = () => 'village-water-pbr-reflection-v3';
       material.userData.waterUniforms = uniforms;
       material.userData.waterSimulationUniform = uniforms.simulation;
       material.userData.waterSimulationEnabledUniform = uniforms.simulationEnabled;
