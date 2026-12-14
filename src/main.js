@@ -355,6 +355,7 @@ function loop() {
 
   touchInteractRequested = false;
   world.update(dt, player, elapsed, paused);
+  world.updateWater(renderer, dt, player);
   world.renderWaterReflection(renderer, camera, elapsed);
   updateInteractionPrompt();
 
@@ -395,6 +396,7 @@ addEventListener('resize', () => {
   bootFill.style.width = '6%';
   applyShell();
   applyWorldQuality();
+  world.enableWaterSimulation(renderer);
   applyHud();
   updateCamera(0, true);
   loop();

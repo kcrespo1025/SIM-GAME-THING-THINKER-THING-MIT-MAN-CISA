@@ -5,6 +5,7 @@ import { FBXLoader } from '../vendor/loaders/FBXLoader.js';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 import { mergeGeometries } from '../vendor/utils/BufferGeometryUtils.js';
 import { cloneSkinned } from './avatar.js';
+import { WaterSimulation } from './waterSimulation.js';
 
 const WORLD_SIZE = 620;
 const TERRAIN_SEG = 220;
@@ -155,8 +156,7 @@ function inWater(x, z) {
   if (lakeRadius <= 1) return true;
   const channel = closestWaterChannel(x, z);
   if (!channel) return false;
-  const surfaceWidth = channel.channel.width + channel.channel.bank * 0.62;
-  return channel.distance <= surfaceWidth;
+  return channel.distance <= channel.channel.width;
 }
 
 function nearWater(x, z, margin = 0) {
@@ -171,7 +171,7 @@ function terrainHeightAt(x, z) {
   let height = baseHeight;
   const channel = closestWaterChannel(x, z);
   if (channel && channel.distance < channel.channel.width + channel.channel.bank) {
-    const bed = channel.level - 0.62;
+    const bed = channel.level - 0.32;
     const bankT = smoothstep(
       channel.channel.width,
       channel.channel.width + channel.channel.bank,
@@ -182,7 +182,7 @@ function terrainHeightAt(x, z) {
 
   const distanceToLake = lakeDistance(x, z);
   if (distanceToLake < 1) {
-    const bed = WATER_LAKE.level - 0.72;
+    const bed = WATER_LAKE.level - 0.32;
     const lakeT = smoothstep(0.72, 1, distanceToLake);
     height = Math.min(height, bed + (baseHeight - bed) * lakeT);
   }
@@ -1954,11 +1954,19 @@ export class World {
   }
 
   _buildWater() {
-    const makeWaterGeometry = (positions, shoreline, coordinates, indices) => {
+    this.waterSimulation = new WaterSimulation();
+    this.waterRippleTimer = 0;
+    this.playerWasInWater = false;
+    const simUv = (x, z) => [
+      (x + 90) / 70,
+      (z + 125) / 150,
+    ];
+    const makeWaterGeometry = (positions, shoreline, coordinates, simCoordinates, indices) => {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       geometry.setAttribute('waterShore', new THREE.Float32BufferAttribute(shoreline, 1));
       geometry.setAttribute('waterCoords', new THREE.Float32BufferAttribute(coordinates, 2));
+      geometry.setAttribute('waterSimUv', new THREE.Float32BufferAttribute(simCoordinates, 2));
       geometry.setIndex(indices);
       geometry.computeVertexNormals();
       geometry.computeBoundingSphere();
@@ -1972,7 +1980,15 @@ export class World {
     });
     reflectionTarget.texture.name = 'village-lake-reflection';
     reflectionTarget.texture.generateMipmaps = false;
+    const refractionTarget = new THREE.WebGLRenderTarget(512, 384, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+    });
+    refractionTarget.texture.name = 'village-water-scene-refraction';
+    refractionTarget.texture.generateMipmaps = false;
     this.waterReflectionTarget = reflectionTarget;
+    this.waterRefractionTarget = refractionTarget;
     this.waterReflectionCamera = null;
     this.waterReflectionMatrix = new THREE.Matrix4();
     this.waterViewProjection = new THREE.Matrix4();
@@ -1990,6 +2006,9 @@ export class World {
         reflection: { value: reflectionTarget.texture },
         reflectionMatrix: { value: new THREE.Matrix4() },
         reflectionStrength: { value: reflectionStrength },
+        refraction: { value: refractionTarget.texture },
+        simulation: { value: this.waterSimulation.texture },
+        simulationEnabled: { value: 0 },
       };
       const material = new THREE.MeshPhysicalMaterial({
         color: 0x285b6a,
@@ -2009,28 +2028,52 @@ export class World {
         shader.uniforms.uWaterReflection = uniforms.reflection;
         shader.uniforms.uWaterReflectionMatrix = uniforms.reflectionMatrix;
         shader.uniforms.uWaterReflectionStrength = uniforms.reflectionStrength;
+        shader.uniforms.uWaterRefraction = uniforms.refraction;
+        shader.uniforms.uWaterSimulation = uniforms.simulation;
+        shader.uniforms.uWaterSimulationEnabled = uniforms.simulationEnabled;
         shader.vertexShader = shader.vertexShader
           .replace(
             '#include <common>',
             `#include <common>
               attribute float waterShore;
               attribute vec2 waterCoords;
+              attribute vec2 waterSimUv;
               varying vec3 vWaterWorldPosition;
               varying vec2 vWaterCoords;
+              varying vec2 vWaterSimNormal;
+              varying vec2 vWaterScreenUv;
               varying float vWaterShore;
               uniform float uWaterTime;
+              uniform sampler2D uWaterSimulation;
+              uniform float uWaterSimulationEnabled;
             `
           )
           .replace(
             '#include <begin_vertex>',
             `#include <begin_vertex>
+            vec2 simUv = waterSimUv;
+            vec4 waterInfo = vec4(0.0);
+            if (uWaterSimulationEnabled > 0.5) {
+              waterInfo = texture2D(uWaterSimulation, simUv);
+              for (int i = 0; i < 5; i++) {
+                simUv += waterInfo.ba * 0.0015;
+                waterInfo = texture2D(uWaterSimulation, simUv);
+              }
+            }
               float waterWave = sin(waterCoords.x * 3.1 + uWaterTime * 0.72) * 0.025
                 + cos(waterCoords.y * 4.1 - uWaterTime * 0.51) * 0.014;
-              transformed.y += waterWave;
+            transformed.y += waterInfo.r + waterWave;
               vWaterWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
               vWaterCoords = waterCoords;
+            vWaterSimNormal = waterInfo.ba;
               vWaterShore = waterShore;
             `
+          )
+          .replace(
+              '#include <project_vertex>',
+              `#include <project_vertex>
+                vWaterScreenUv = gl_Position.xy / gl_Position.w * 0.5 + 0.5;
+              `
           );
         shader.fragmentShader = shader.fragmentShader
           .replace(
@@ -2040,8 +2083,13 @@ export class World {
               uniform mat4 uWaterReflectionMatrix;
               uniform float uWaterReflectionStrength;
               uniform float uWaterTime;
+              uniform sampler2D uWaterSimulation;
+              uniform sampler2D uWaterRefraction;
+              uniform float uWaterSimulationEnabled;
               varying vec3 vWaterWorldPosition;
               varying vec2 vWaterCoords;
+              varying vec2 vWaterSimNormal;
+              varying vec2 vWaterScreenUv;
               varying float vWaterShore;
             `
           )
@@ -2049,9 +2097,11 @@ export class World {
             '#include <normal_fragment_maps>',
             `#include <normal_fragment_maps>
               normal = normalize(normal + vec3(
-                cos(vWaterCoords.x * 5.0 + uWaterTime * 0.6) * 0.11,
+              vWaterSimNormal.x * 2.2
+                + cos(vWaterCoords.x * 5.0 + uWaterTime * 0.6) * 0.045,
                 0.0,
-                sin(vWaterCoords.y * 4.0 - uWaterTime * 0.5) * 0.11
+              vWaterSimNormal.y * 2.2
+                + sin(vWaterCoords.y * 4.0 - uWaterTime * 0.5) * 0.045
               ));
             `
           )
@@ -2074,6 +2124,14 @@ export class World {
                 0.0,
                 1.0
               );
+              vec2 waterDistortion = vWaterSimNormal
+                * vec2(0.016, 0.012) * uWaterSimulationEnabled;
+              vec3 waterRefraction = texture2D(
+                uWaterRefraction,
+                clamp(vWaterScreenUv + waterDistortion, 0.001, 0.999)
+              ).rgb;
+              float waterRefractionMix = (1.0 - waterFacing) * 0.2 + 0.035;
+              outgoingLight = mix(outgoingLight, waterRefraction, waterRefractionMix);
               float waterFresnel = 0.03 + pow(1.0 - waterFacing, 5.0) * 0.55;
               float waterReflectionMix = waterFresnel * uWaterReflectionStrength
                 * waterInBounds * 0.62;
@@ -2087,6 +2145,8 @@ export class World {
       };
       material.customProgramCacheKey = () => 'village-water-pbr-reflection-v1';
       material.userData.waterUniforms = uniforms;
+      material.userData.waterSimulationUniform = uniforms.simulation;
+      material.userData.waterSimulationEnabledUniform = uniforms.simulationEnabled;
       return material;
     };
 
@@ -2095,22 +2155,45 @@ export class World {
     this.waterMaterials = [lakeMaterial, channelMaterial];
     this.waterMeshes = [];
 
-    const lakePositions = [WATER_LAKE.x, WATER_LAKE.level, WATER_LAKE.z];
-    const lakeShore = [1];
-    const lakeCoordinates = [0, 0];
+    const lakePositions = [];
+    const lakeShore = [];
+    const lakeCoordinates = [];
+    const lakeSimCoordinates = [];
     const lakeIndices = [];
-    const lakeSegments = 96;
-    for (let i = 0; i < lakeSegments; i++) {
-      const angle = (i / lakeSegments) * Math.PI * 2;
-      const x = WATER_LAKE.x + Math.cos(angle) * WATER_LAKE.radiusX;
-      const z = WATER_LAKE.z + Math.sin(angle) * WATER_LAKE.radiusZ;
-      lakePositions.push(x, WATER_LAKE.level, z);
-      lakeShore.push(0);
-      lakeCoordinates.push(x * 0.055, z * 0.055);
-      lakeIndices.push(0, i + 1, ((i + 1) % lakeSegments) + 1);
+    const lakeSegmentsX = 88;
+    const lakeSegmentsZ = 120;
+    const lakeWidth = WATER_LAKE.radiusX * 2;
+    const lakeDepth = WATER_LAKE.radiusZ * 2;
+    for (let iz = 0; iz <= lakeSegmentsZ; iz++) {
+      const z = WATER_LAKE.z - WATER_LAKE.radiusZ + lakeDepth * iz / lakeSegmentsZ;
+      for (let ix = 0; ix <= lakeSegmentsX; ix++) {
+        const x = WATER_LAKE.x - WATER_LAKE.radiusX + lakeWidth * ix / lakeSegmentsX;
+        const radius = lakeDistance(x, z);
+        const waterUv = simUv(x, z);
+        lakePositions.push(x, WATER_LAKE.level, z);
+        lakeShore.push(clamp(1 - radius, 0, 1));
+        lakeCoordinates.push(x * 0.055, z * 0.055);
+        lakeSimCoordinates.push(waterUv[0], waterUv[1]);
+        if (ix === lakeSegmentsX || iz === lakeSegmentsZ) continue;
+
+        const centerX = x + lakeWidth * 0.5 / lakeSegmentsX;
+        const centerZ = z + lakeDepth * 0.5 / lakeSegmentsZ;
+        if (lakeDistance(centerX, centerZ) > 1) continue;
+        const a = iz * (lakeSegmentsX + 1) + ix;
+        const b = a + 1;
+        const c = a + lakeSegmentsX + 1;
+        const d = c + 1;
+        lakeIndices.push(a, c, b, b, c, d);
+      }
     }
     const lake = new THREE.Mesh(
-      makeWaterGeometry(lakePositions, lakeShore, lakeCoordinates, lakeIndices),
+      makeWaterGeometry(
+        lakePositions,
+        lakeShore,
+        lakeCoordinates,
+        lakeSimCoordinates,
+        lakeIndices
+      ),
       lakeMaterial
     );
     lake.name = 'village-lake';
@@ -2137,6 +2220,7 @@ export class World {
       const positions = [];
       const shoreline = [];
       const coordinates = [];
+      const simCoordinates = [];
       const indices = [];
       let distanceAlong = 0;
       for (let i = 0; i < samples.length; i++) {
@@ -2151,20 +2235,18 @@ export class World {
         if (i > 0) {
           distanceAlong += Math.hypot(current.x - previous.x, current.z - previous.z);
         }
-        const halfWidth = channel.width + channel.bank * 0.62;
+        const halfWidth = channel.width;
         const edgeX = sideX * halfWidth;
         const edgeZ = sideZ * halfWidth;
-        positions.push(
-          current.x, current.y, current.z,
-          current.x + edgeX, current.y, current.z + edgeZ,
-          current.x - edgeX, current.y, current.z - edgeZ
-        );
-        shoreline.push(1, 0, 0);
-        coordinates.push(
-          distanceAlong * 0.055, 0,
-          distanceAlong * 0.055, -1,
-          distanceAlong * 0.055, 1
-        );
+        for (const [offset, shore] of [[0, 1], [1, 0], [-1, 0]]) {
+          const x = current.x + edgeX * offset;
+          const z = current.z + edgeZ * offset;
+          const uv = simUv(x, z);
+          positions.push(x, current.y, z);
+          shoreline.push(shore);
+          coordinates.push(x * 0.055, z * 0.055);
+          simCoordinates.push(uv[0], uv[1]);
+        }
 
         if (i === 0) continue;
         const previousBase = (i - 1) * 3;
@@ -2178,7 +2260,7 @@ export class World {
       }
 
       const stream = new THREE.Mesh(
-        makeWaterGeometry(positions, shoreline, coordinates, indices),
+        makeWaterGeometry(positions, shoreline, coordinates, simCoordinates, indices),
         channelMaterial
       );
       stream.name = channel.name;
@@ -2993,19 +3075,60 @@ export class World {
     this.skyUniforms.uCloudCover.value = clamp(value, 0, 1.5);
   }
 
+  enableWaterSimulation(renderer) {
+    if (this.waterSimulation.enable(renderer)) {
+      for (const material of this.waterMaterials) {
+        material.userData.waterSimulationEnabledUniform.value = 1;
+      }
+      return true;
+    }
+    console.warn('GPU water ripples are unavailable; keeping the animated water surface.');
+    return false;
+  }
+
+  updateWater(renderer, dt, player) {
+    if (!this.waterSimulation.enabled) return;
+    const surface = this.waterSurfaceAt(player.pos.x, player.pos.z);
+    const isWading = surface !== null
+      && player.pos.y <= surface + 0.08
+      && player.pos.y + 1.35 >= surface;
+    if (isWading && !this.playerWasInWater) {
+      this.waterSimulation.addDrop(player.pos.x, player.pos.z, 1.25, 0.24);
+      this.waterRippleTimer = 0.12;
+    } else if (isWading && player.grounded && player.speed > 0.55) {
+      this.waterRippleTimer -= dt;
+      if (this.waterRippleTimer <= 0) {
+        const strength = clamp(player.speed * 0.018, 0.055, 0.14);
+        this.waterSimulation.addDrop(player.pos.x, player.pos.z, 0.72, strength);
+        this.waterRippleTimer = player.speed > 5.2 ? 0.18 : 0.28;
+      }
+    } else {
+      this.waterRippleTimer = 0;
+    }
+    this.playerWasInWater = isWading;
+
+    this.waterSimulation.update(renderer, dt);
+    for (const material of this.waterMaterials) {
+      material.userData.waterSimulationUniform.value = this.waterSimulation.texture;
+    }
+  }
+
   renderWaterReflection(renderer, camera, elapsed) {
     if (!this.waterReflectionTarget || !this.waterMeshes?.length) return;
     if (Math.hypot(
       camera.position.x - WATER_LAKE.x,
       camera.position.z - WATER_LAKE.z
-    ) > 120) return;
+    ) > 180) return;
     camera.updateMatrixWorld(true);
     this.waterViewProjection.multiplyMatrices(
       camera.projectionMatrix,
       camera.matrixWorldInverse
     );
     this.waterFrustum.setFromProjectionMatrix(this.waterViewProjection);
-    if (!this.waterFrustum.intersectsObject(this.waterMeshes[0])) return;
+    const lakeVisible = this.waterFrustum.intersectsObject(this.waterMeshes[0]);
+    const anyWaterVisible = lakeVisible
+      || this.waterMeshes.slice(1).some(mesh => this.waterFrustum.intersectsObject(mesh));
+    if (!anyWaterVisible) return;
     if (elapsed - this.waterReflectionLast < this.waterReflectionInterval) return;
     this.waterReflectionLast = elapsed;
 
@@ -3020,6 +3143,12 @@ export class World {
       this.waterReflectionTarget.height !== reflectionHeight
     ) {
       this.waterReflectionTarget.setSize(reflectionWidth, reflectionHeight);
+    }
+    if (
+      this.waterRefractionTarget.width !== reflectionWidth ||
+      this.waterRefractionTarget.height !== reflectionHeight
+    ) {
+      this.waterRefractionTarget.setSize(reflectionWidth, reflectionHeight);
     }
 
     const level = WATER_LAKE.level;
@@ -3061,11 +3190,19 @@ export class World {
     const waterVisibility = this.waterMeshes.map(mesh => mesh.visible);
     try {
       for (const mesh of this.waterMeshes) mesh.visible = false;
-      renderer.clippingPlanes = [this.waterReflectionPlane];
-      renderer.localClippingEnabled = true;
-      renderer.setRenderTarget(this.waterReflectionTarget);
+      renderer.clippingPlanes = [];
+      renderer.localClippingEnabled = false;
+      renderer.setRenderTarget(this.waterRefractionTarget);
       renderer.clear();
-      renderer.render(this.scene, reflectionCamera);
+      renderer.render(this.scene, camera);
+
+      if (lakeVisible) {
+        renderer.clippingPlanes = [this.waterReflectionPlane];
+        renderer.localClippingEnabled = true;
+        renderer.setRenderTarget(this.waterReflectionTarget);
+        renderer.clear();
+        renderer.render(this.scene, reflectionCamera);
+      }
     } finally {
       renderer.setRenderTarget(rendererState.target);
       renderer.clippingPlanes = rendererState.clippingPlanes;
@@ -3116,6 +3253,12 @@ export class World {
 
   terrainHeightAt(x, z) {
     return terrainHeightAt(x, z);
+  }
+
+  waterSurfaceAt(x, z) {
+    if (lakeDistance(x, z) <= 1) return WATER_LAKE.level;
+    const channel = closestWaterChannel(x, z);
+    return channel && channel.distance <= channel.channel.width ? channel.level : null;
   }
 
   surfaceAt(x, z, maxY = Infinity, radius = 0.34) {
