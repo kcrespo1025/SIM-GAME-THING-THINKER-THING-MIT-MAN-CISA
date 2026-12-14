@@ -11,10 +11,11 @@ function formatTime(hour) {
 }
 
 export class PauseUI {
-  constructor({ onResume, onReset }) {
+  constructor({ onResume, onReset, onResetProgress }) {
     this.el = document.getElementById('pause');
     this.onResume = onResume;
     this.onReset = onReset;
+    this.onResetProgress = onResetProgress;
     this.activeTab = 'menu';
     this._toastTimer = 0;
 
@@ -73,6 +74,11 @@ export class PauseUI {
     document.getElementById('btn-defaults').addEventListener('click', () => {
       settings.reset();
       this.toast('Settings reset to defaults');
+    });
+    document.getElementById('btn-reset-progress').addEventListener('click', () => {
+      if (!window.confirm('Reset quiz progress? Juan Beel will be locked again.')) return;
+      this.onResetProgress?.();
+      this.toast('Quiz progress reset. You can try again.');
     });
 
     for (const btn of this.el.querySelectorAll('.tab')) {

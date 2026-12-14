@@ -70,6 +70,10 @@ const labelForPlayer = (id) =>
 const ui = new PauseUI({
   onResume: () => setPaused(false),
   onReset: () => resetPlayer(),
+  onResetProgress: () => {
+    settings.set({ juanUnlocked: false });
+    world.resetJuanPrize();
+  },
 });
 
 function setPaused(value, tab = 'menu', requestPointerLock = true) {
@@ -351,6 +355,7 @@ function loop() {
 
   touchInteractRequested = false;
   world.update(dt, player, elapsed, paused);
+  world.renderWaterReflection(renderer, camera, elapsed);
   updateInteractionPrompt();
 
   if (settings.get('godRays')) {
