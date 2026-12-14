@@ -25,10 +25,11 @@
   <p id="load-status" role="status">Loading SIM from GitHub…</p>
   <script>
     (async () => {
-      const base = 'https://raw.githubusercontent.com/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA/eb8cd755f4e0e71b57e73b4989ffab1a2a784e40/';
+      const base = 'https://raw.githubusercontent.com/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA/main/';
+      const refresh = Date.now().toString();
       const [pageResponse, cssResponse] = await Promise.all([
-        fetch(`${base}index.html`),
-        fetch(`${base}css/style.css`),
+        fetch(`${base}index.html?_sim=${refresh}`, { cache: 'no-store' }),
+        fetch(`${base}css/style.css?_sim=${refresh}`, { cache: 'no-store' }),
       ]);
       if (!pageResponse.ok || !cssResponse.ok) {
         throw new Error(`GitHub returned ${pageResponse.status}/${cssResponse.status}.`);
@@ -47,14 +48,51 @@
 
       const moduleLoader = `<script type="module">
         const runtimeBase = ${JSON.stringify(base)};
+        const refresh = ${JSON.stringify(refresh)};
         const moduleUrls = new Map();
         const importPattern = /(?:^|\\n)\\s*(?:import|export)\\s+(?:[^;'"]*?\\s+from\\s*)?(["'])([^"']+)\\1\\s*;?/gm;
+        const runtimeUrl = new URL(runtimeBase);
+
+        function cacheBustedUrl(input) {
+          const source = input instanceof Request ? input.url : String(input);
+          const url = new URL(source, document.baseURI);
+          if (url.origin !== runtimeUrl.origin || !url.pathname.startsWith(runtimeUrl.pathname)) {
+            return source;
+          }
+          url.searchParams.set('_sim', refresh);
+          return url.href;
+        }
+
+        const originalFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          if (input instanceof Request) {
+            return originalFetch(new Request(cacheBustedUrl(input.url), input), init);
+          }
+          return originalFetch(cacheBustedUrl(input), init);
+        };
+
+        const originalXhrOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function(method, url, ...args) {
+          return originalXhrOpen.call(this, method, cacheBustedUrl(url), ...args);
+        };
+
+        const imageSource = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+        if (imageSource && imageSource.get && imageSource.set) {
+          Object.defineProperty(HTMLImageElement.prototype, 'src', {
+            ...imageSource,
+            set(value) {
+              imageSource.set.call(this, cacheBustedUrl(value));
+            },
+          });
+        }
 
         async function createModuleUrl(moduleUrl) {
           if (moduleUrls.has(moduleUrl)) return moduleUrls.get(moduleUrl);
 
           const pendingUrl = (async () => {
-            const response = await fetch(moduleUrl);
+            const fetchUrl = new URL(moduleUrl);
+            fetchUrl.searchParams.set('_sim', refresh);
+            const response = await fetch(fetchUrl.href, { cache: 'no-store' });
             if (!response.ok) {
               throw new Error(\`Could not load game code (\${response.status}): \${moduleUrl}\`);
             }

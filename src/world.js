@@ -145,10 +145,14 @@ function closestWaterChannel(x, z) {
 }
 
 function lakeDistance(x, z) {
-  return Math.hypot(
-    (x - WATER_LAKE.x) / WATER_LAKE.radiusX,
-    (z - WATER_LAKE.z) / WATER_LAKE.radiusZ
-  );
+  const nx = (x - WATER_LAKE.x) / WATER_LAKE.radiusX;
+  const nz = (z - WATER_LAKE.z) / WATER_LAKE.radiusZ;
+  const angle = Math.atan2(nz, nx);
+  const shoreline = 1
+    + 0.055 * Math.sin(angle * 5 + 0.7)
+    + 0.026 * Math.sin(angle * 9 - 1.4)
+    + 0.018 * Math.cos(angle * 13 + 0.2);
+  return Math.hypot(nx, nz) / shoreline;
 }
 
 function inWater(x, z) {
@@ -2011,16 +2015,16 @@ export class World {
         simulationEnabled: { value: 0 },
       };
       const material = new THREE.MeshPhysicalMaterial({
-        color: 0x285b6a,
-        roughness: 0.22,
-        metalness: 0.04,
+        color: 0x607a6d,
+        roughness: 0.12,
+        metalness: 0,
         specularIntensity: 0.55,
-        specularColor: 0x9fcbd1,
-        clearcoat: 0.38,
-        clearcoatRoughness: 0.2,
-        transparent: true,
-        opacity: 0.93,
-        depthWrite: false,
+        specularColor: 0xa6c2bd,
+        clearcoat: 0.24,
+        clearcoatRoughness: 0.08,
+        transparent: false,
+        opacity: 1,
+        depthWrite: true,
         side: THREE.DoubleSide,
       });
       material.onBeforeCompile = (shader) => {
@@ -2041,6 +2045,9 @@ export class World {
               varying vec3 vWaterWorldPosition;
               varying vec2 vWaterCoords;
               varying vec2 vWaterSimNormal;
+              varying vec3 vWaterSurfaceNormal;
+              varying vec3 vWaterTangentX;
+              varying vec3 vWaterTangentZ;
               varying vec2 vWaterScreenUv;
               varying float vWaterShore;
               uniform float uWaterTime;
@@ -2060,12 +2067,37 @@ export class World {
                 waterInfo = texture2D(uWaterSimulation, simUv);
               }
             }
-              float waterWave = sin(waterCoords.x * 3.1 + uWaterTime * 0.72) * 0.025
-                + cos(waterCoords.y * 4.1 - uWaterTime * 0.51) * 0.014;
-            transformed.y += waterInfo.r + waterWave;
+              float waveA = sin(dot(waterCoords, vec2(0.62, 0.78)) * 11.0
+                + uWaterTime * 0.48) * 0.09;
+              float waveB = sin(dot(waterCoords, vec2(-0.88, 0.47)) * 24.0
+                - uWaterTime * 0.36) * 0.042;
+              float waveC = sin(dot(waterCoords, vec2(0.97, -0.24)) * 52.0
+                + uWaterTime * 0.29) * 0.008;
+              float waveDx = cos(dot(waterCoords, vec2(0.62, 0.78)) * 11.0
+                + uWaterTime * 0.48) * 0.0545 * 0.62
+                + cos(dot(waterCoords, vec2(-0.88, 0.47)) * 24.0
+                - uWaterTime * 0.36) * 0.0554 * -0.88
+                + cos(dot(waterCoords, vec2(0.97, -0.24)) * 52.0
+                + uWaterTime * 0.29) * 0.022 * 0.97;
+              float waveDz = cos(dot(waterCoords, vec2(0.62, 0.78)) * 11.0
+                + uWaterTime * 0.48) * 0.0545 * 0.78
+                + cos(dot(waterCoords, vec2(-0.88, 0.47)) * 24.0
+                - uWaterTime * 0.36) * 0.0554 * 0.47
+                + cos(dot(waterCoords, vec2(0.97, -0.24)) * 52.0
+                + uWaterTime * 0.29) * 0.022 * -0.24;
+              float rippleScale = uWaterSimulationEnabled * 2.4;
+              vec3 worldNormal = normalize(vec3(
+                -waveDx - waterInfo.b * rippleScale,
+                1.0,
+                -waveDz - waterInfo.a * rippleScale
+              ));
+              vWaterSurfaceNormal = normalize(normalMatrix * worldNormal);
+              vWaterTangentX = normalize(normalMatrix * vec3(1.0, 0.0, 0.0));
+              vWaterTangentZ = normalize(normalMatrix * vec3(0.0, 0.0, 1.0));
+              transformed.y += waterInfo.r + waveA + waveB + waveC;
               vWaterWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
               vWaterCoords = waterCoords;
-            vWaterSimNormal = waterInfo.ba;
+              vWaterSimNormal = waterInfo.ba;
               vWaterShore = waterShore;
             `
           )
@@ -2089,6 +2121,9 @@ export class World {
               varying vec3 vWaterWorldPosition;
               varying vec2 vWaterCoords;
               varying vec2 vWaterSimNormal;
+              varying vec3 vWaterSurfaceNormal;
+              varying vec3 vWaterTangentX;
+              varying vec3 vWaterTangentZ;
               varying vec2 vWaterScreenUv;
               varying float vWaterShore;
             `
@@ -2096,54 +2131,61 @@ export class World {
           .replace(
             '#include <normal_fragment_maps>',
             `#include <normal_fragment_maps>
-              normal = normalize(normal + vec3(
-              vWaterSimNormal.x * 2.2
-                + cos(vWaterCoords.x * 5.0 + uWaterTime * 0.6) * 0.045,
-                0.0,
-              vWaterSimNormal.y * 2.2
-                + sin(vWaterCoords.y * 4.0 - uWaterTime * 0.5) * 0.045
-              ));
+              float ripplePhaseA = dot(vWaterCoords, vec2(58.0, 41.0))
+                + uWaterTime * 1.15;
+              float ripplePhaseB = dot(vWaterCoords, vec2(-37.0, 69.0))
+                - uWaterTime * 0.82;
+              float rippleSlopeX = cos(ripplePhaseA) * 0.075
+                + cos(ripplePhaseB) * 0.06;
+              float rippleSlopeZ = sin(ripplePhaseA) * 0.055
+                - sin(ripplePhaseB) * 0.065;
+              normal = normalize(vWaterSurfaceNormal
+                + vWaterTangentX * rippleSlopeX + vWaterTangentZ * rippleSlopeZ);
             `
           )
           .replace(
             '#include <opaque_fragment>',
             `vec4 waterReflectCoord = uWaterReflectionMatrix * vec4(vWaterWorldPosition, 1.0);
               vec2 waterReflectUv = waterReflectCoord.xy / max(waterReflectCoord.w, 0.0001);
-              waterReflectUv += vec2(
-                sin(vWaterCoords.x * 4.4 + uWaterTime * 0.55),
-                cos(vWaterCoords.y * 5.7 - uWaterTime * 0.42)
-              ) * 0.0035;
+              waterReflectUv += vWaterSimNormal * 0.018
+                + vec2(
+                  sin(vWaterCoords.x * 0.7 + uWaterTime * 0.55),
+                  cos(vWaterCoords.y * 0.8 - uWaterTime * 0.42)
+                ) * 0.0015;
               float waterInBounds = step(0.0, waterReflectUv.x) * step(waterReflectUv.x, 1.0)
                 * step(0.0, waterReflectUv.y) * step(waterReflectUv.y, 1.0);
-              vec3 waterReflection = texture2D(
-                uWaterReflection,
-                clamp(waterReflectUv, 0.0, 1.0)
-              ).rgb;
+              vec2 waterBlur = vec2(0.0016, 0.0016) * (0.45 + vWaterShore * 0.55);
+              vec3 waterReflection = (
+                texture2D(uWaterReflection, clamp(waterReflectUv + vec2(waterBlur.x, 0.0), 0.0, 1.0)).rgb
+                + texture2D(uWaterReflection, clamp(waterReflectUv - vec2(waterBlur.x, 0.0), 0.0, 1.0)).rgb
+                + texture2D(uWaterReflection, clamp(waterReflectUv + vec2(0.0, waterBlur.y), 0.0, 1.0)).rgb
+                + texture2D(uWaterReflection, clamp(waterReflectUv - vec2(0.0, waterBlur.y), 0.0, 1.0)).rgb
+              ) * 0.25;
               float waterFacing = clamp(
                 abs(dot(normalize(normal), normalize(vViewPosition))),
                 0.0,
                 1.0
               );
-              vec2 waterDistortion = vWaterSimNormal
-                * vec2(0.016, 0.012) * uWaterSimulationEnabled;
+              vec2 waterDistortion = vWaterSurfaceNormal.xz * vec2(0.055, 0.042);
               vec3 waterRefraction = texture2D(
                 uWaterRefraction,
                 clamp(vWaterScreenUv + waterDistortion, 0.001, 0.999)
               ).rgb;
-              float waterRefractionMix = (1.0 - waterFacing) * 0.2 + 0.035;
-              outgoingLight = mix(outgoingLight, waterRefraction, waterRefractionMix);
-              float waterFresnel = 0.03 + pow(1.0 - waterFacing, 5.0) * 0.55;
+              float waterDepth = clamp(vWaterShore, 0.0, 1.0);
+              vec3 deepWater = vec3(0.018, 0.064, 0.058);
+              vec3 shallowWater = vec3(0.105, 0.19, 0.145);
+              vec3 waterBody = mix(shallowWater, deepWater, waterDepth);
+              outgoingLight = mix(waterRefraction, outgoingLight, 0.62);
+              outgoingLight = mix(outgoingLight, waterBody, 0.34);
+              float waterFresnel = 0.06 + pow(1.0 - waterFacing, 5.0) * 0.82;
               float waterReflectionMix = waterFresnel * uWaterReflectionStrength
-                * waterInBounds * 0.62;
+                * waterInBounds * 0.9;
               outgoingLight = mix(outgoingLight, waterReflection, waterReflectionMix);
-              float waterFoam = (1.0 - smoothstep(0.0, 0.28, vWaterShore))
-                * (0.65 + 0.35 * sin(uWaterTime * 1.6 + vWaterCoords.x * 8.0));
-              outgoingLight = mix(outgoingLight, vec3(0.72, 0.83, 0.79), waterFoam * 0.08);
               #include <opaque_fragment>
             `
           );
       };
-      material.customProgramCacheKey = () => 'village-water-pbr-reflection-v1';
+      material.customProgramCacheKey = () => 'village-water-pbr-reflection-v2';
       material.userData.waterUniforms = uniforms;
       material.userData.waterSimulationUniform = uniforms.simulation;
       material.userData.waterSimulationEnabledUniform = uniforms.simulationEnabled;
@@ -2160,8 +2202,8 @@ export class World {
     const lakeCoordinates = [];
     const lakeSimCoordinates = [];
     const lakeIndices = [];
-    const lakeSegmentsX = 88;
-    const lakeSegmentsZ = 120;
+    const lakeSegmentsX = 112;
+    const lakeSegmentsZ = 160;
     const lakeWidth = WATER_LAKE.radiusX * 2;
     const lakeDepth = WATER_LAKE.radiusZ * 2;
     for (let iz = 0; iz <= lakeSegmentsZ; iz++) {
@@ -3152,22 +3194,26 @@ export class World {
     }
 
     const level = WATER_LAKE.level;
-    const direction = camera.getWorldDirection(new THREE.Vector3());
-    const reflectedPosition = camera.position.clone();
-    reflectedPosition.y = 2 * level - reflectedPosition.y;
-    const reflectedTarget = camera.position.clone().add(direction);
-    reflectedTarget.y = 2 * level - reflectedTarget.y;
-    const reflectedUp = camera.up.clone();
-
     if (!this.waterReflectionCamera) this.waterReflectionCamera = camera.clone();
     const reflectionCamera = this.waterReflectionCamera;
+    const reflectedPosition = new THREE.Vector3(
+      camera.position.x,
+      level * 2 - camera.position.y,
+      camera.position.z
+    );
+    const reflectedDirection = camera.getWorldDirection(new THREE.Vector3());
+    reflectedDirection.y *= -1;
+    const reflectedUp = camera.up.clone().applyQuaternion(camera.quaternion);
+    reflectedUp.y *= -1;
+    reflectionCamera.matrixAutoUpdate = true;
     reflectionCamera.position.copy(reflectedPosition);
     reflectionCamera.up.copy(reflectedUp);
-    reflectionCamera.aspect = reflectionWidth / reflectionHeight;
-    reflectionCamera.lookAt(reflectedTarget);
-    reflectionCamera.updateProjectionMatrix();
+    reflectionCamera.lookAt(reflectedPosition.clone().add(reflectedDirection));
     reflectionCamera.updateMatrixWorld(true);
+    reflectionCamera.matrixAutoUpdate = false;
+    reflectionCamera.projectionMatrix.copy(camera.projectionMatrix);
     reflectionCamera.matrixWorldInverse.copy(reflectionCamera.matrixWorld).invert();
+    reflectionCamera.aspect = reflectionWidth / reflectionHeight;
 
     const bias = new THREE.Matrix4().set(
       0.5, 0, 0, 0.5,
