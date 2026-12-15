@@ -41,6 +41,12 @@
         '<head>',
         `<head><base href="${base}"><meta name="sim-launcher" content="github">`
       );
+      const directFileGuard = "if (location.protocol === 'file:') {";
+      const launcherAwareFileGuard =
+        "if (location.protocol === 'file:' && !document.querySelector('meta[name=\"sim-launcher\"][content=\"github\"]')) {";
+      if (html.includes(directFileGuard)) {
+        html = html.replace(directFileGuard, launcherAwareFileGuard);
+      }
       html = html.replace(
         '<link rel="stylesheet" href="./css/style.css" />',
         `<style>${css}</style>`
