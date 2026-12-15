@@ -330,9 +330,12 @@
         if (bootSub) bootSub.textContent = 'Could not start';
         if (errEl) { errEl.textContent = msg; errEl.classList.remove('hidden'); }
       }
-      if (location.protocol === 'file:') {
+      const openedFromGithubLauncher = document.querySelector(
+        'meta[name="sim-launcher"][content="github"]'
+      );
+      if (location.protocol === 'file:' && !openedFromGithubLauncher) {
         show(
-          "This game can't be opened by double-clicking index.html (browsers block local module loading).\n\n" +
+          "The local index.html can't load its modules when opened directly from disk.\n\n" +
           "Start it with the included server instead:\n" +
           "  1. Double-click run.bat\n" +
           "  2. Or run: node serve.mjs\n" +

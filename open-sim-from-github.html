@@ -37,7 +37,10 @@
 
       let html = await pageResponse.text();
       const css = await cssResponse.text();
-      html = html.replace('<head>', `<head><base href="${base}">`);
+      html = html.replace(
+        '<head>',
+        `<head><base href="${base}"><meta name="sim-launcher" content="github">`
+      );
       html = html.replace(
         '<link rel="stylesheet" href="./css/style.css" />',
         `<style>${css}</style>`
