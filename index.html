@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>SIM — Wilds</title>
+<title>Fallen Honor: Broken Valor</title>
 <link rel="stylesheet" href="./css/style.css" />
 <script type="importmap">
 {
@@ -20,10 +20,53 @@
 
   <div id="boot">
     <div class="boot-inner">
-      <div class="boot-title">SIM</div>
+      <img class="boot-logo" src="./assets/fallen-honor-logo.png" alt="" />
       <div class="boot-sub" id="boot-sub">wiring the bench…</div>
       <div class="boot-bar"><i id="boot-fill"></i></div>
     </div>
+  </div>
+
+  <div id="title-screen" class="overlay title-screen hidden" aria-hidden="true">
+    <header class="title-top">
+      <div class="update-banner">
+        <div class="update-version">VERSION 2.3 <span>WHAT'S NEW</span></div>
+        <p>Launch an optional demo map featuring the valley, medieval fortress, stable, knights, and snowy arena.</p>
+      </div>
+    </header>
+    <div class="title-layout">
+      <aside class="title-menu" aria-label="Main menu">
+        <img class="title-logo" src="./assets/fallen-honor-logo.png" alt="Fallen Honor, Broken Valor" />
+        <p id="title-tagline" class="title-tagline">A living world waits beyond the valley.</p>
+        <div class="save-panel">
+          <div class="title-section-heading">Campaign saves <span>3 slots</span></div>
+          <div id="save-slots" class="save-slots"></div>
+          <p id="save-status" class="save-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="title-actions">
+          <button id="title-new-game" class="big-btn primary">New campaign</button>
+          <button id="title-demo-mode" class="big-btn">Demo mode</button>
+          <button id="title-shop" class="big-btn">Character shop</button>
+          <button id="title-settings" class="big-btn">Settings</button>
+        </div>
+      </aside>
+      <main class="title-showcase" aria-label="Gameplay clips">
+        <div class="clip-frame">
+          <video id="title-gameplay-clip" autoplay muted playsinline aria-label="Live gameplay preview"></video>
+          <div class="clip-shade"></div>
+          <div class="clip-topline"><span>GAMEPLAY CLIPS</span><span id="title-clip-label">THE VALLEY</span></div>
+          <div class="clip-caption"><span>FALLEN HONOR</span><b>THE WORLD IS YOURS TO RECLAIM</b></div>
+          <div class="clip-progress"><i></i><i></i><i></i></div>
+        </div>
+        <p class="clip-note">A glimpse of the valley, riverside, and village.</p>
+      </main>
+    </div>
+    <footer class="title-tips">
+      <span class="tips-label">FIELD TIPS</span>
+      <span><kbd>WASD</kbd> Move through the valley</span>
+      <span><kbd>E</kbd> Speak with villagers</span>
+      <span><kbd>C</kbd> Crouch beneath low spaces</span>
+      <span><kbd>SHIFT</kbd> Sprint along the trail</span>
+    </footer>
   </div>
 
   <div id="hud" class="hidden">
@@ -43,6 +86,9 @@
     <div><b>Click</b> lock mouse &nbsp;·&nbsp; <b>Drag</b> look &nbsp;·&nbsp; <b>Scroll</b> zoom</div>
     <div><b>Esc / P</b> pause &amp; settings &nbsp;·&nbsp; <b>R</b> reset &nbsp;·&nbsp; <b>H</b> hide UI</div>
     <div class="touch-only" style="margin-top:4px;color:#e6c17a"><b>Left drag</b> move &nbsp;·&nbsp; <b>Right drag</b> look</div>
+  </div>
+  <div id="demo-banner" class="demo-banner hidden" role="status">
+    <b>DEMO MAP</b><span>Valley · Fortress · Stable · Snowfields</span>
   </div>
 
   <button id="jump-btn" class="hidden touch-only" title="Jump">↑</button>
@@ -79,8 +125,10 @@
       <div class="pause-tabs" role="tablist">
         <button class="tab active" data-tab="menu" role="tab">Menu</button>
         <button class="tab" data-tab="settings" role="tab">Settings</button>
+        <button class="tab" data-tab="shop" role="tab">Shop</button>
         <button class="tab" data-tab="environment" role="tab">Environment</button>
         <button class="tab" data-tab="controls" role="tab">Controls</button>
+        <button class="tab" data-tab="developer" role="tab">Developer</button>
       </div>
 
       <div class="pause-body">
@@ -88,6 +136,10 @@
           <button id="btn-resume" class="big-btn primary">Resume <span>Esc</span></button>
           <div class="menu-grid">
             <button id="btn-settings" class="big-btn">Settings</button>
+            <button id="btn-demo-mode" class="big-btn">Launch demo map</button>
+            <button id="btn-shop" class="big-btn">Character shop</button>
+            <button id="btn-save-game" class="big-btn">Save game</button>
+            <button id="btn-title-screen" class="big-btn">Title screen</button>
             <button id="btn-reset" class="big-btn">Reset position</button>
           </div>
           <div class="playing-as">
@@ -158,6 +210,33 @@
           </div>
         </section>
 
+        <section class="tab-pane" data-pane="shop">
+          <div class="shop-intro">
+            <div class="title-section-heading">Ghali's outfits <span>FREE SWITCH</span></div>
+            <p class="menu-blurb">Choose which Ghali outfit to wear. Both versions are available at no cost, and your choice saves automatically.</p>
+          </div>
+          <div class="shop-grid">
+            <article class="shop-card" data-shop-character="ghali">
+              <div class="shop-card-art shop-card-art-v2"><span>V2</span></div>
+              <div class="shop-card-content">
+                <div class="shop-card-label"><span>NEW MODEL</span><span>OWNED</span></div>
+                <h2>Ghali Yassir Elkouhen</h2>
+                <p>Detailed V2 model with its updated outfit and textures.</p>
+                <button class="big-btn primary shop-equip" data-character="ghali">Wear V2 outfit</button>
+              </div>
+            </article>
+            <article class="shop-card" data-shop-character="ghali-classic">
+              <div class="shop-card-art shop-card-art-classic"><span>ORIGINAL</span></div>
+              <div class="shop-card-content">
+                <div class="shop-card-label"><span>CLASSIC OUTFIT</span><span>OWNED</span></div>
+                <h2>Ghali Yassir Elkouhen</h2>
+                <p>Return to Ghali's original model and outfit.</p>
+                <button class="big-btn shop-equip" data-character="ghali-classic">Wear original outfit</button>
+              </div>
+            </article>
+          </div>
+        </section>
+
         <section class="tab-pane" data-pane="environment">
           <div class="settings-grid">
             <div class="setting wide">
@@ -210,11 +289,30 @@
             On touch screens, the left half of the screen is a virtual stick and the right half looks around.
           </p>
         </section>
+
+        <section class="tab-pane" data-pane="developer">
+          <div class="menu-grid">
+            <button id="btn-dev-fly" class="big-btn">Fly mode: Off</button>
+            <button id="btn-dev-river" class="big-btn primary">Fast travel: River</button>
+            <button id="btn-dev-spawn" class="big-btn">Teleport: Spawn</button>
+            <button id="btn-dev-village" class="big-btn">Teleport: Village</button>
+            <button id="btn-dev-clone" class="big-btn">Spawn clone</button>
+            <button id="btn-dev-clear-clones" class="big-btn">Clear clones</button>
+          </div>
+          <p class="menu-blurb">
+            Developer tools. Fly controls: <b>WASD</b> move, <b>Space</b> up, <b>C/Ctrl</b> down, <b>Shift</b> faster.
+            Fast travel puts you at the river (west of spawn). Clones copy your current character.
+          </p>
+          <div class="settings-foot">
+            <span id="dev-status">Fly: off &middot; Clones: 0</span>
+            <span>Dev menu</span>
+          </div>
+        </section>
       </div>
 
       <div class="pause-foot">
-        <span>SIM · Wilds</span>
-        <span>v2.0 · outdoor build</span>
+        <span>Fallen Honor · Broken Valor</span>
+        <span>v2.3 · Demo map update</span>
       </div>
     </div>
   </div>
@@ -223,6 +321,41 @@
 
   <div id="err" class="hidden"></div>
 
+  <script>
+    // Show a clear message when opened directly from disk (ES modules require HTTP).
+    (function () {
+      const errEl = document.getElementById('err');
+      const bootSub = document.getElementById('boot-sub');
+      function show(msg) {
+        if (bootSub) bootSub.textContent = 'Could not start';
+        if (errEl) { errEl.textContent = msg; errEl.classList.remove('hidden'); }
+      }
+      if (location.protocol === 'file:') {
+        show(
+          "This game can't be opened by double-clicking index.html (browsers block local module loading).\n\n" +
+          "Start it with the included server instead:\n" +
+          "  1. Double-click run.bat\n" +
+          "  2. Or run: node serve.mjs\n" +
+          "Then open http://localhost:8123 in your browser.\n\n" +
+          "(Node.js must be installed.)"
+        );
+        return;
+      }
+      window.addEventListener('error', function (e) {
+        // Surface uncaught load/runtime errors so a blank screen isn't silent.
+        if (errEl && errEl.classList.contains('hidden')) {
+          show('Error: ' + (e && e.message ? e.message : 'Unknown error') + '\n\nCheck the browser console (F12) for details.');
+        }
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        if (errEl && errEl.classList.contains('hidden')) {
+          const reason = e && e.reason;
+          const msg = reason && reason.message ? reason.message : String(reason || 'Unknown error');
+          show('Error: ' + msg + '\n\nCheck the browser console (F12) for details.');
+        }
+      });
+    })();
+  </script>
   <script type="module" src="./src/main.js"></script>
 </body>
 </html>

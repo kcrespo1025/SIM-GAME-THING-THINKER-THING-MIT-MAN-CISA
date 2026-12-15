@@ -22,6 +22,7 @@ export class Player {
     this.radius     = 0.32;
     this.height     = STAND_HEIGHT;
     this.crouch     = false;
+    this.fly        = false;
     this.grounded   = true;
     this.justLanded = false;
     this.impact     = 0;
@@ -153,21 +154,71 @@ export class Player {
       this.pos.y = savedY;
     }
     this.pos[axis] = before;
+    this.vel[axis] = 0;
   }
 
   update(dt, input, camYaw) {
-    dt = Math.min(dt, 1 / 30);
-    this.justLanded   = false;
+    this.justLanded = false;
+    const jumpPressed = input.pressed('Space');
+    const steps = Math.max(1, Math.ceil(dt * 60));
+    const stepDt = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      this._updateStep(stepDt, input, camYaw, i === 0 && jumpPressed);
+    }
+  }
+
+  _updateStep(dt, input, camYaw, jumpPressed) {
     this._wasGrounded = this.grounded;
+
+    // Fly mode (developer): free movement, no gravity/collision.
+    if (this.fly) {
+      this.crouch = false;
+      this.height = STAND_HEIGHT;
+      const ax = input.axis();
+      const fx = Math.sin(camYaw), fz = Math.cos(camYaw);
+      let dx = fx * ax.z - fz * ax.x;
+      let dz = fz * ax.z + fx * ax.x;
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-4) { dx /= len; dz /= len; }
+      const sprint = input.down('ShiftLeft') || input.down('ShiftRight');
+      const maxSpeed = sprint ? 22 : 10;
+      const up = (input.down('Space') ? 1 : 0) - ((input.down('KeyC') || input.down('ControlLeft')) ? 1 : 0);
+      const rate = Math.min(1, 10 * dt);
+      this.vel.x += (dx * maxSpeed - this.vel.x) * rate;
+      this.vel.z += (dz * maxSpeed - this.vel.z) * rate;
+      this.vel.y += (up * maxSpeed - this.vel.y) * rate;
+      if (len < 1e-4 && up === 0) {
+        const damp = Math.max(0, 1 - 8 * dt);
+        this.vel.multiplyScalar(damp);
+      }
+      this.pos.addScaledVector(this.vel, dt);
+      const minY = this.world.terrainHeightAt(this.pos.x, this.pos.z) - 2;
+      if (this.pos.y < minY) this.pos.y = minY;
+      this.grounded = false;
+      this.speed = Math.hypot(this.vel.x, this.vel.z, this.vel.y);
+      if (Math.hypot(this.vel.x, this.vel.z) > 0.35) {
+        const want = Math.atan2(this.vel.x, this.vel.z);
+        let diff = want - this.facing;
+        while (diff >  Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.facing += diff * Math.min(1, 16 * dt);
+      }
+      this.state = this.speed > 0.2 ? 'fly' : 'fly-idle';
+      this._animate(dt);
+      return;
+    }
 
     // crouch
     this.crouch = input.down('KeyC') || input.down('ControlLeft');
     const targetH = this.crouch ? CROUCH_HEIGHT : STAND_HEIGHT;
-    this.height  += (targetH - this.height) * Math.min(1, 14 * dt);
+    const nextHeight = this.height + (targetH - this.height) * Math.min(1, 14 * dt);
+    if (nextHeight <= this.height || !this._overlap(this.pos, nextHeight)) {
+      this.height = nextHeight;
+    }
 
     // camera-relative movement direction
     // forward = (sin(yaw), 0, cos(yaw)), right = cross(up, forward) = (cos(yaw), 0, -sin(yaw))
-    // but at yaw=π that makes right point -X (left), so we negate the strafe term
+    // but at yaw=I? that makes right point -X (left), so we negate the strafe term
     const ax = input.axis();
     const fx = Math.sin(camYaw), fz = Math.cos(camYaw);
     let dx = fx * ax.z - fz * ax.x;
@@ -177,6 +228,12 @@ export class Player {
 
     const sprint   = input.down('ShiftLeft') || input.down('ShiftRight');
     let maxSpeed   = this.crouch ? CROUCH_SPEED : sprint ? RUN_SPEED : WALK_SPEED;
+    if (this.avatar?.name === 'jeremiah') {
+      const riverDistance = this.world.riverDistanceAt(this.pos.x, this.pos.z);
+      const waterSurface = this.world.riverSurfaceHeightAt(this.pos.x, this.pos.z);
+      const chestY = this.pos.y + Math.min(this.height * 0.55, 1.0);
+      if (riverDistance <= 7.25 + this.radius && chestY < waterSurface) maxSpeed *= 0.48;
+    }
     if (len < 1e-4) maxSpeed = 0;
 
     const accel    = this.grounded ? ACCEL : AIR_ACCEL;
@@ -189,14 +246,14 @@ export class Player {
       this.vel.x += (desiredX - this.vel.x) * rate;
       this.vel.z += (desiredZ - this.vel.z) * rate;
     } else if (this.grounded) {
-      // quick stop — damp faster than the approach
+      // quick stop - damp faster than the approach
       const stopRate = Math.min(1, 28 * dt);
       this.vel.x *= (1 - stopRate);
       this.vel.z *= (1 - stopRate);
     }
 
-    // jump — only on the pressed frame, not while held
-    if (this.grounded && input.pressed('Space')) {
+    // jump - only on the pressed frame, not while held
+    if (this.grounded && jumpPressed) {
       this.vel.y    = JUMP_VEL * (this.crouch ? 0.72 : 1);
       this.grounded = false;
     }

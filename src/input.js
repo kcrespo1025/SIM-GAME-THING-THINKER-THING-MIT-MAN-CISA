@@ -15,6 +15,7 @@ export class Input {
     this._touches   = new Map(); // id -> { startX, startY, x, y, side }
     this._touchAxis = { x: 0, z: 0 };
     this._joyOrigin = null;      // { x, y } centre of joystick ring
+    this._joyTouchId = null;
 
     // ---- keyboard --------------------------------------------------------
     addEventListener('keydown', (e) => {
@@ -28,7 +29,7 @@ export class Input {
     // ---- mouse -----------------------------------------------------------
     // Click the canvas (not the pause UI) to request pointer lock.
     canvas.addEventListener('click', () => {
-      if (!this.locked && canvas.requestPointerLock) canvas.requestPointerLock();
+      this.requestLock();
     });
     // Escape or clicking outside automatically releases — handled by the browser
 
@@ -63,7 +64,10 @@ export class Input {
           startX: t.clientX, startY: t.clientY,
           x: t.clientX,      y: t.clientY, side,
         });
-        if (side === 'move') this._spawnJoystick(t.clientX, t.clientY);
+        if (side === 'move' && this._joyTouchId === null) {
+          this._joyTouchId = t.identifier;
+          this._spawnJoystick(t.clientX, t.clientY);
+        }
       }
       this._updateTouchAxis();
     }, { passive: false });
@@ -88,18 +92,28 @@ export class Input {
     canvas.addEventListener('touchend', (e) => {
       e.preventDefault();
       for (const t of e.changedTouches) {
-        const rec = this._touches.get(t.identifier);
-        if (rec && rec.side === 'move') this._removeJoystick();
-        this._touches.delete(t.identifier);
+        this._releaseTouch(t.identifier);
       }
       this._updateTouchAxis();
     }, { passive: false });
 
     canvas.addEventListener('touchcancel', (e) => {
-      for (const t of e.changedTouches) this._touches.delete(t.identifier);
-      this._removeJoystick();
+      for (const t of e.changedTouches) this._releaseTouch(t.identifier);
       this._updateTouchAxis();
     }, { passive: false });
+  }
+
+  _releaseTouch(id) {
+    const rec = this._touches.get(id);
+    this._touches.delete(id);
+    if (!rec || rec.side !== 'move' || id !== this._joyTouchId) return;
+
+    const next = [...this._touches.entries()].find(([, touch]) => touch.side === 'move');
+    this._removeJoystick();
+    if (next) {
+      this._joyTouchId = next[0];
+      this._spawnJoystick(next[1].startX, next[1].startY);
+    }
   }
 
   // ---- virtual joystick ------------------------------------------------
@@ -143,14 +157,15 @@ export class Input {
     this._joyEl     = null;
     this._joyDot    = null;
     this._joyOrigin = null;
+    this._joyTouchId = null;
     this._touchAxis.x = 0;
     this._touchAxis.z = 0;
   }
 
   _updateTouchAxis() {
     let ax = 0, az = 0;
-    for (const rec of this._touches.values()) {
-      if (rec.side !== 'move') continue;
+    for (const [id, rec] of this._touches) {
+      if (rec.side !== 'move' || id !== this._joyTouchId) continue;
       const origin = this._joyOrigin ?? { x: rec.startX, y: rec.startY };
       const dx = rec.x - origin.x;
       const dy = rec.y - origin.y;
@@ -177,7 +192,19 @@ export class Input {
   pressed(code) { return this._onPress.includes(code); }
 
   requestLock() {
-    if (this.canvas.requestPointerLock) this.canvas.requestPointerLock();
+    if (this.locked) return;
+    if (!this.canvas.requestPointerLock) return;
+    if (document.pointerLockElement === this.canvas) return;
+    try {
+      const result = this.canvas.requestPointerLock();
+      // Modern browsers return a Promise; swallow the common
+      // "exited lock too recently" rejection so it doesn't surface as an error.
+      if (result && typeof result.catch === 'function') {
+        result.catch(() => {});
+      }
+    } catch (_) {
+      // Ignore synchronous pointer-lock failures.
+    }
   }
 
   clear() {

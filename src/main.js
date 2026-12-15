@@ -19,6 +19,15 @@ const errEl   = document.getElementById('err');
 const interactionPrompt = document.getElementById('interaction-prompt');
 const interactionLabel = document.getElementById('interaction-label');
 const interactButton = document.getElementById('interact-btn');
+const titleScreen = document.getElementById('title-screen');
+const demoBanner = document.getElementById('demo-banner');
+const titlePreviewVideo = document.getElementById('title-gameplay-clip');
+const titlePreviewFrame = titlePreviewVideo?.closest('.clip-frame');
+const titlePreviewNote = document.querySelector('.clip-note');
+const titlePreviewLabel = document.getElementById('title-clip-label');
+const saveSlotsEl = document.getElementById('save-slots');
+const saveStatusEl = document.getElementById('save-status');
+const SAVE_KEY = 'fallen-honor.saves.v1';
 
 // ---- renderer ---------------------------------------------------------------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -52,24 +61,46 @@ let companion = null;
 let libraryReady = false;
 let currentPlayerId = null;
 let currentCompanionId = null;
+const clones = [];
 
 const clock = new THREE.Clock();
 let elapsed = 0;
 let fpsAccum = 0, fpsFrames = 0, fps = 0;
 let hudTimer = 0;
 let ready = false;
-let paused = false;
+let paused = true;
 let hudHidden = false;
 let hadPointerLock = false;
 let touchInteractRequested = false;
+let inTitleMenu = true;
+let activeSaveId = null;
+let titlePreviewStream = null;
+let titlePreviewElapsed = 0;
+let lastTitleShot = -1;
+let demoMode = null;
+let demoModeActive = false;
+let demoOriginalCamera = null;
+let demoReturnSaveId;
 
 const labelForPlayer = (id) =>
   PLAYER_OPTIONS.find((o) => o.id === id)?.label || id;
 
 // ---- pause ------------------------------------------------------------------
 const ui = new PauseUI({
-  onResume: () => setPaused(false),
+  onResume: () => {
+    if (inTitleMenu) {
+      ui.close();
+      titleScreen.classList.remove('hidden');
+      titleScreen.setAttribute('aria-hidden', 'false');
+      startTitlePreview();
+      return;
+    }
+    setPaused(false);
+  },
   onReset: () => resetPlayer(),
+  onSave: () => saveActiveGame(),
+  onTitle: () => returnToTitle(),
+  onDemo: () => startDemoMode(),
   onResetProgress: () => {
     settings.set({ juanUnlocked: false });
     world.resetJuanPrize();
@@ -96,9 +127,58 @@ function setPaused(value, tab = 'menu', requestPointerLock = true) {
   }
 }
 
+function updateDevUI() {
+  const flyBtn = document.getElementById('btn-dev-fly');
+  const status = document.getElementById('dev-status');
+  if (flyBtn) flyBtn.textContent = `Fly mode: ${player.fly ? 'On' : 'Off'}`;
+  if (status) status.textContent = `Fly: ${player.fly ? 'on' : 'off'} ? Clones: ${clones.length}`;
+}
+
+function teleportTo(x, z, label) {
+  const y = world.terrainHeightAt(x, z) + 1.0;
+  player.pos.set(x, y, z);
+  player.vel.set(0, 0, 0);
+  player.grounded = !player.fly;
+  player.root.position.copy(player.pos);
+  updateCamera(0, true);
+  ui.toast(label, 1800);
+  updateDevUI();
+}
+
+function spawnClone() {
+  if (!libraryReady) { ui.toast('Characters not loaded yet', 1800); return; }
+  const id = (currentPlayerId && currentPlayerId !== 'ranger') ? currentPlayerId : (library.has('ghali') ? 'ghali' : null);
+  if (!id) { ui.toast('No character model available to clone', 1800); return; }
+  const avatar = library.create(id);
+  if (!avatar) { ui.toast('Could not create clone', 1800); return; }
+  const root = new THREE.Group();
+  root.add(avatar.root);
+  const angle = Math.random() * Math.PI * 2;
+  const r = 1.2 + Math.random() * 1.4;
+  const x = player.pos.x + Math.cos(angle) * r;
+  const z = player.pos.z + Math.sin(angle) * r;
+  const y = world.terrainHeightAt(x, z);
+  root.position.set(x, y, z);
+  root.rotation.y = Math.random() * Math.PI * 2;
+  scene.add(root);
+  clones.push({ avatar, root, t: Math.random() * 10 });
+  ui.toast('Clone spawned', 1200);
+  updateDevUI();
+}
+
+function clearClones() {
+  for (const c of clones) scene.remove(c.root);
+  clones.length = 0;
+  ui.toast('Clones cleared', 1200);
+  updateDevUI();
+}
+
 function resetPlayer() {
+  player.fly = false;
+  player.vel.set(0, 0, 0);
   player.reset();
-  player.pos.set(0, world.terrainHeightAt(0, 0), 0);
+  if (demoModeActive && demoMode) player.pos.copy(demoMode.spawn);
+  else player.pos.set(0, world.terrainHeightAt(0, 0), 0);
   player.root.position.copy(player.pos);
   if (companion) {
     companion.pos.set(-1.8, world.terrainHeightAt(-1.8, -1.6), -1.6);
@@ -107,7 +187,328 @@ function resetPlayer() {
     companion.root.position.copy(companion.pos);
   }
   updateCamera(0, true);
+  updateDevUI();
 }
+
+function readSaveSlots() {
+  const raw = localStorage.getItem(SAVE_KEY);
+  if (!raw) return [];
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('Save data has an invalid format.');
+  return parsed.filter((slot) => {
+    const state = slot?.state;
+    return slot && typeof slot.id === 'string' &&
+      Number.isFinite(slot.updatedAt) &&
+      state?.player && state?.camera &&
+      ['x', 'y', 'z', 'facing'].every(key => Number.isFinite(state.player[key])) &&
+      ['yaw', 'pitch', 'dist'].every(key => Number.isFinite(state.camera[key]));
+  }).slice(0, 3);
+}
+
+function captureGameState() {
+  return {
+    player: {
+      x: player.pos.x,
+      y: player.pos.y,
+      z: player.pos.z,
+      facing: player.facing,
+    },
+    camera: { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist },
+  };
+}
+
+function showSaveError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  saveStatusEl.textContent = `Save error: ${message}`;
+  console.error('[saves]', error);
+}
+
+function refreshSaveSlots() {
+  saveSlotsEl.replaceChildren();
+  try {
+    const saves = readSaveSlots();
+    for (let index = 0; index < 3; index++) {
+      const slot = saves[index];
+      const row = document.createElement('div');
+      row.className = `save-slot${slot ? '' : ' empty'}`;
+      if (!slot) {
+        const label = document.createElement('span');
+        label.textContent = `Slot ${index + 1} · Empty`;
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.textContent = 'Begin';
+        action.addEventListener('click', () => createNewCampaign(index));
+        row.append(label, action);
+      } else {
+        const details = document.createElement('div');
+        const title = document.createElement('div');
+        title.className = 'save-slot-title';
+        title.textContent = slot.name || `Campaign ${index + 1}`;
+        const meta = document.createElement('div');
+        meta.className = 'save-slot-meta';
+        meta.textContent = `Saved ${new Date(slot.updatedAt).toLocaleString()}`;
+        details.append(title, meta);
+
+        const actions = document.createElement('div');
+        actions.className = 'save-slot-actions';
+        const load = document.createElement('button');
+        load.type = 'button';
+        load.textContent = 'Load';
+        load.addEventListener('click', () => startCampaign(slot));
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Delete';
+        remove.addEventListener('click', () => deleteSave(slot.id));
+        actions.append(load, remove);
+        row.append(details, actions);
+      }
+      saveSlotsEl.appendChild(row);
+    }
+    saveStatusEl.textContent = '';
+  } catch (error) {
+    showSaveError(error);
+  }
+}
+
+function createNewCampaign(preferredIndex) {
+  try {
+    const saves = readSaveSlots();
+    const index = preferredIndex ?? [0, 1, 2].find(i => !saves[i]);
+    if (index === undefined || index > 2 || saves[index]) {
+      saveStatusEl.textContent = 'All save slots are in use. Delete a campaign to make room.';
+      return;
+    }
+
+    resetPlayer();
+    const id = `campaign-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const slot = {
+      id,
+      name: `Campaign ${index + 1}`,
+      updatedAt: Date.now(),
+      state: captureGameState(),
+    };
+    saves[index] = slot;
+    localStorage.setItem(SAVE_KEY, JSON.stringify(saves));
+    startCampaign(slot);
+  } catch (error) {
+    showSaveError(error);
+  }
+}
+
+async function startDemoMode() {
+  const wasInTitle = inTitleMenu;
+  if (!demoModeActive) {
+    demoReturnSaveId = activeSaveId;
+    if (activeSaveId) saveActiveGame(false);
+  }
+  stopTitlePreview();
+  document.activeElement?.blur();
+  titleScreen.classList.add('hidden');
+  titleScreen.setAttribute('aria-hidden', 'true');
+  ui.close();
+  if (!wasInTitle) setPaused(true, 'menu', false);
+
+  if (demoBanner) {
+    demoBanner.classList.remove('hidden');
+    demoBanner.querySelector('span').textContent = 'Loading showcase map…';
+  }
+  try {
+    if (!demoMode) {
+      const { createDemoMode } = await import('./demoMode.js');
+      demoMode = createDemoMode(scene, world);
+    }
+    if (!demoModeActive) activeSaveId = null;
+    demoModeActive = true;
+    if (demoOriginalCamera === null) {
+      demoOriginalCamera = { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist };
+    }
+    cam.yaw = 0;
+    cam.pitch = -0.16;
+    cam.dist = 11;
+    inTitleMenu = false;
+    player.reset();
+    player.pos.copy(demoMode.spawn);
+    player.grounded = true;
+    player.root.position.copy(player.pos);
+    if (companion) {
+      companion.pos.set(-2, world.groundHeightAt(-2, 2), 2);
+      companion.vel.set(0, 0, 0);
+      companion.root.position.copy(companion.pos);
+    }
+    applyHud();
+    updateCamera(0, true);
+    if (demoBanner) demoBanner.querySelector('span').textContent = 'Valley · Fortress · Stable · Snowfields';
+    setPaused(false, 'menu', false);
+  } catch (error) {
+    console.error('[demo] could not load showcase map:', error);
+    demoReturnSaveId = undefined;
+    demoBanner?.classList.add('hidden');
+    showError(`Could not load the demo map.\n${error.message}`);
+    if (wasInTitle) {
+      titleScreen.classList.remove('hidden');
+      titleScreen.setAttribute('aria-hidden', 'false');
+    } else {
+      ui.open('menu');
+    }
+  }
+}
+
+function disposeDemoMode() {
+  if (demoMode) {
+    demoMode.dispose();
+    demoMode = null;
+  }
+  demoModeActive = false;
+  if (demoReturnSaveId !== undefined) {
+    activeSaveId = demoReturnSaveId;
+    demoReturnSaveId = undefined;
+  }
+  if (demoOriginalCamera !== null) {
+    cam.yaw = demoOriginalCamera.yaw;
+    cam.pitch = demoOriginalCamera.pitch;
+    cam.dist = demoOriginalCamera.dist;
+    demoOriginalCamera = null;
+  }
+  demoBanner?.classList.add('hidden');
+}
+
+function startCampaign(slot) {
+  stopTitlePreview();
+  disposeDemoMode();
+  activeSaveId = slot.id;
+  const state = slot.state;
+  if (state) {
+    player.fly = false;
+    player.vel.set(0, 0, 0);
+    player.reset();
+    player.pos.set(state.player.x, state.player.y, state.player.z);
+    player.facing = state.player.facing;
+    player.root.position.copy(player.pos);
+    player.mesh.rotation.y = player.facing;
+    cam.yaw = state.camera.yaw;
+    cam.pitch = Math.max(-0.9, Math.min(0.42, state.camera.pitch));
+    cam.dist = Math.max(2.4, Math.min(11, state.camera.dist));
+    if (companion) {
+      const x = player.pos.x - 1.8;
+      const z = player.pos.z - 1.6;
+      companion.pos.set(x, world.terrainHeightAt(x, z), z);
+      companion.vel.set(0, 0, 0);
+      companion.vy = 0;
+      companion.root.position.copy(companion.pos);
+    }
+  } else {
+    resetPlayer();
+  }
+  inTitleMenu = false;
+  applyHud();
+  titleScreen.classList.add('hidden');
+  titleScreen.setAttribute('aria-hidden', 'true');
+  ui.close();
+  updateCamera(0, true);
+  setPaused(false, 'menu', true);
+}
+
+function saveActiveGame(notify = true) {
+  if (!activeSaveId) return false;
+  try {
+    const saves = readSaveSlots();
+    const slot = saves.find(item => item.id === activeSaveId);
+    if (!slot) throw new Error('The active save slot no longer exists.');
+    slot.state = captureGameState();
+    slot.updatedAt = Date.now();
+    localStorage.setItem(SAVE_KEY, JSON.stringify(saves));
+    if (notify) ui.toast('Campaign saved');
+    refreshSaveSlots();
+    return true;
+  } catch (error) {
+    showSaveError(error);
+    if (notify) ui.toast('Could not save campaign');
+    return false;
+  }
+}
+
+function deleteSave(id) {
+  if (!window.confirm('Delete this campaign save? This cannot be undone.')) return;
+  try {
+    const saves = readSaveSlots().filter(slot => slot.id !== id);
+    localStorage.setItem(SAVE_KEY, JSON.stringify(saves));
+    if (activeSaveId === id) activeSaveId = null;
+    refreshSaveSlots();
+  } catch (error) {
+    showSaveError(error);
+  }
+}
+
+function returnToTitle() {
+  const saved = activeSaveId ? saveActiveGame(false) : true;
+  disposeDemoMode();
+  paused = true;
+  inTitleMenu = true;
+  applyHud();
+  input.clear();
+  if (document.pointerLockElement) document.exitPointerLock?.();
+  ui.close();
+  refreshSaveSlots();
+  if (!saved) saveStatusEl.textContent = 'Could not save your latest progress.';
+  titleScreen.classList.remove('hidden');
+  titleScreen.setAttribute('aria-hidden', 'false');
+  startTitlePreview();
+}
+
+function startTitlePreview() {
+  if (!titlePreviewVideo || titlePreviewStream) return;
+  if (typeof canvas.captureStream !== 'function') {
+    titlePreviewFrame?.classList.add('preview-unavailable');
+    if (titlePreviewNote) titlePreviewNote.textContent = 'Live preview is unavailable in this browser.';
+    return;
+  }
+
+  try {
+    const stream = canvas.captureStream(24);
+    titlePreviewStream = stream;
+    titlePreviewVideo.srcObject = stream;
+    if (titlePreviewNote) titlePreviewNote.textContent = 'A glimpse of the valley, riverside, and village.';
+    titlePreviewVideo.play().then(() => {
+      if (titlePreviewStream !== stream) return;
+      titlePreviewFrame?.classList.remove('preview-unavailable');
+    }).catch((error) => {
+      if (titlePreviewStream !== stream) return;
+      console.warn('[title] gameplay preview playback failed:', error);
+      titlePreviewFrame?.classList.add('preview-unavailable');
+      if (titlePreviewNote) titlePreviewNote.textContent = 'Live preview is unavailable in this browser.';
+    });
+  } catch (error) {
+    console.warn('[title] gameplay preview capture failed:', error);
+    titlePreviewFrame?.classList.add('preview-unavailable');
+    if (titlePreviewNote) titlePreviewNote.textContent = 'Live preview is unavailable in this browser.';
+  }
+}
+
+function stopTitlePreview() {
+  if (titlePreviewStream) {
+    for (const track of titlePreviewStream.getTracks()) track.stop();
+    titlePreviewStream = null;
+  }
+  if (titlePreviewVideo) titlePreviewVideo.srcObject = null;
+  titlePreviewFrame?.classList.remove('preview-unavailable');
+}
+
+document.getElementById('title-new-game').addEventListener('click', () => createNewCampaign());
+document.getElementById('title-demo-mode').addEventListener('click', () => startDemoMode());
+document.getElementById('title-shop').addEventListener('click', () => {
+  stopTitlePreview();
+  document.activeElement?.blur();
+  titleScreen.classList.add('hidden');
+  titleScreen.setAttribute('aria-hidden', 'true');
+  ui.open('shop');
+});
+document.getElementById('title-settings').addEventListener('click', () => {
+  stopTitlePreview();
+  document.activeElement?.blur();
+  titleScreen.classList.add('hidden');
+  titleScreen.setAttribute('aria-hidden', 'true');
+  ui.open('settings');
+});
 
 const villageShow = new VillageShow({
   onWin: () => {
@@ -146,6 +547,37 @@ function updateInteractionPrompt() {
 
 interactButton.addEventListener('click', () => {
   touchInteractRequested = true;
+});
+
+// ---- developer menu ---------------------------------------------------------
+document.getElementById('btn-dev-fly')?.addEventListener('click', () => {
+  player.fly = !player.fly;
+  player.vel.set(0, 0, 0);
+  if (!player.fly) {
+    const gy = world.surfaceAt(player.pos.x, player.pos.z, player.pos.y, player.radius);
+    if (player.pos.y < gy) player.pos.y = gy;
+    player.grounded = true;
+  }
+  updateDevUI();
+  ui.toast(player.fly ? 'Fly mode ON (Space up, C/Ctrl down, Shift fast)' : 'Fly mode OFF', 2000);
+});
+document.getElementById('btn-dev-river')?.addEventListener('click', () => {
+  teleportTo(-58, 20, 'Fast traveled to the river');
+  setPaused(false, 'menu', false);
+});
+document.getElementById('btn-dev-spawn')?.addEventListener('click', () => {
+  teleportTo(0, 0, 'Teleported to spawn');
+  setPaused(false, 'menu', false);
+});
+document.getElementById('btn-dev-village')?.addEventListener('click', () => {
+  teleportTo(0, -60, 'Teleported to the village');
+  setPaused(false, 'menu', false);
+});
+document.getElementById('btn-dev-clone')?.addEventListener('click', () => {
+  spawnClone();
+});
+document.getElementById('btn-dev-clear-clones')?.addEventListener('click', () => {
+  clearClones();
 });
 
 // ---- graphics / settings ----------------------------------------------------
@@ -194,8 +626,8 @@ function applyWorldQuality() {
 }
 
 function applyHud() {
-  hud.classList.toggle('hidden', !settings.get('showHud') || hudHidden);
-  help.classList.toggle('hidden', !settings.get('showHelp') || hudHidden);
+  hud.classList.toggle('hidden', inTitleMenu || !settings.get('showHud') || hudHidden);
+  help.classList.toggle('hidden', inTitleMenu || !settings.get('showHelp') || hudHidden);
 }
 
 function equipPlayer(id) {
@@ -284,6 +716,44 @@ function updateCamera(dt, snap = false) {
   camera.lookAt(cam.target);
 }
 
+const titlePreviewShots = [
+  {
+    name: 'THE VALLEY',
+    position: new THREE.Vector3(14, world.terrainHeightAt(14, 20) + 10, 20),
+    target: new THREE.Vector3(0, world.terrainHeightAt(0, 0) + 1, 0),
+  },
+  {
+    name: 'RIVERSIDE',
+    position: new THREE.Vector3(-39, world.terrainHeightAt(-39, -15) + 9, -15),
+    target: new THREE.Vector3(-59, world.terrainHeightAt(-59, -38) + 1, -38),
+  },
+  {
+    name: 'THE VILLAGE',
+    position: new THREE.Vector3(20, world.terrainHeightAt(20, -40) + 9, -40),
+    target: new THREE.Vector3(0, world.terrainHeightAt(0, -60) + 2, -60),
+  },
+];
+
+function updateTitleCamera(dt) {
+  if (!inTitleMenu || titleScreen.classList.contains('hidden') || ui.isOpen) return;
+
+  const duration = 9;
+  titlePreviewElapsed += Math.min(dt, 0.05);
+  const shotIndex = Math.floor(titlePreviewElapsed / duration) % titlePreviewShots.length;
+  const nextIndex = (shotIndex + 1) % titlePreviewShots.length;
+  const progress = (titlePreviewElapsed % duration) / duration;
+  const eased = progress * progress * (3 - 2 * progress);
+  const shot = titlePreviewShots[shotIndex];
+  const next = titlePreviewShots[nextIndex];
+
+  camera.position.lerpVectors(shot.position, next.position, eased);
+  camera.lookAt(new THREE.Vector3().lerpVectors(shot.target, next.target, eased));
+  if (shotIndex !== lastTitleShot) {
+    lastTitleShot = shotIndex;
+    if (titlePreviewLabel) titlePreviewLabel.textContent = shot.name;
+  }
+}
+
 // ---- HUD --------------------------------------------------------------------
 function updateHud(dt) {
   hudTimer += dt;
@@ -305,7 +775,16 @@ addEventListener('keydown', (e) => {
 
   if (e.code === 'Escape' || e.code === 'KeyP') {
     e.preventDefault();
-    if (ready) setPaused(!paused, e.code === 'KeyP' ? 'settings' : 'menu');
+    if (inTitleMenu) {
+      if (ui.isOpen) {
+        ui.close();
+        titleScreen.classList.remove('hidden');
+        titleScreen.setAttribute('aria-hidden', 'false');
+        startTitlePreview();
+      }
+    } else if (ready) {
+      setPaused(!paused, e.code === 'KeyP' ? 'settings' : 'menu');
+    }
   } else if (e.code === 'KeyH' && ready) {
     hudHidden = !hudHidden;
     applyHud();
@@ -341,7 +820,8 @@ function showError(msg) {
 // ---- loop -------------------------------------------------------------------
 function loop() {
   requestAnimationFrame(loop);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const dt = Math.min(clock.getDelta(), 0.25);
+  updateTitleCamera(dt);
 
   if (!paused) {
     elapsed += dt;
@@ -349,20 +829,26 @@ function loop() {
     if (ready) {
       player.update(dt, input, cam.yaw);
       if (companion) companion.update(dt, player);
+      for (const c of clones) {
+        c.t += dt;
+        c.avatar.update(dt, { speed: 0, grounded: true, vy: 0 });
+      }
       if (input.pressed('KeyE') || touchInteractRequested) interactNearby();
     }
   }
 
   touchInteractRequested = false;
   world.update(dt, player, elapsed, paused);
+  if (demoModeActive) demoMode?.update(dt, elapsed, paused);
   updateInteractionPrompt();
 
-  if (settings.get('godRays')) {
+  const rayIntensity = settings.get('godRayIntensity');
+  if (settings.get('godRays') && rayIntensity > 0) {
     godRayPass.render(
       scene,
       camera,
       world.sun,
-      settings.get('godRayIntensity'),
+      rayIntensity,
       world.skyUniforms.uCloudCover.value
     );
   } else {
@@ -436,12 +922,20 @@ addEventListener('resize', () => {
       scene, camera, renderer, world, player, companion, godRayPass,
       cam, library, settings, ui, villageShow,
       THREE,
+      clones,
       swapPlayer: (id) => { settings.set({ playerCharacter: id }); },
       swapCompanion: (id) => { settings.set({ companionCharacter: id }); },
       pause: () => setPaused(true),
       resume: () => setPaused(false),
+      teleportTo,
+      spawnClone,
+      clearClones,
+      saveGame: () => saveActiveGame(),
+      startCampaign,
+      setFly: (on) => { player.fly = !!on; player.vel.set(0,0,0); updateDevUI(); },
       get companion() { return companion; },
     };
+    updateDevUI();
   } catch (err) {
     console.error(err);
     bootSub.textContent = 'characters failed — exploring on foot';
@@ -452,9 +946,65 @@ addEventListener('resize', () => {
   }
 
   ready = true;
+  refreshSaveSlots();
+  titleScreen.classList.remove('hidden');
+  titleScreen.setAttribute('aria-hidden', 'false');
+  startTitlePreview();
   bootEl.classList.add('gone');
   setTimeout(() => {
     bootEl.style.display = 'none';
     applyHud();
   }, 550);
+
+  // ---- river (isolated: a failure here cannot break the game) ---------------
+  try {
+    const { RiverSystem } = await import('./river.js');
+    const river = new RiverSystem(
+      scene,
+      renderer,
+      (x, z) => world.terrainHeightAt(x, z),
+      {
+        surfaceFn:  (x, z) => world.riverSurfaceHeightAt(x, z),
+        distanceFn: (x, z) => world.riverDistanceAt(x, z),
+        sunDir:     world.sunDir.clone(),
+        sunColor:   world.sun.color.clone(),
+        skyZenith:  world.skyUniforms.uZenith.value.clone(),
+        skyHorizon: world.skyUniforms.uHorizon.value.clone(),
+        daylight:   world._daylight ?? 1.0,
+      }
+    );
+
+    // Patch the game loop to tick the river every frame. Every river call is
+    // guarded: a shader/GPU failure disables the river instead of killing the
+    // frame loop (which would blank the page after boot).
+    let riverFailures = 0;
+    const disableRiver = () => {
+      try { river.dispose?.(); } catch (_) {}
+      console.warn('[river] disabled after repeated runtime errors');
+    };
+    const _origUpdate = world.update.bind(world);
+    world.update = function(dt, playerArg, elapsed, paused) {
+      _origUpdate(dt, playerArg, elapsed, paused);
+      if (riverFailures >= 3) return;
+      try {
+        river.update(dt, camera, playerArg, paused);
+        river.setSunLight(
+          world.sunDir,
+          world.sun.color,
+          world.skyUniforms.uZenith.value,
+          world.skyUniforms.uHorizon.value,
+          world._daylight ?? 1.0
+        );
+      } catch (err) {
+        riverFailures++;
+        console.warn('[river] runtime error:', err);
+        if (riverFailures >= 3) disableRiver();
+      }
+    };
+
+    if (window.__sim) window.__sim.river = river;
+    console.log('[river] initialised');
+  } catch (err) {
+    console.warn('[river] failed to initialise — game continues without it:', err);
+  }
 })();

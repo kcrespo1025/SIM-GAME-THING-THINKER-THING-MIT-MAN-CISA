@@ -2,10 +2,11 @@
 const KEY = 'sim.settings.v3';
 
 export const PLAYER_OPTIONS = [
-  { id: 'ghali',    label: 'Ghali Yassir Elkouhen', note: 'Textured hero · default' },
-  { id: 'jeremiah', label: 'Jeremiah Salazar',      note: 'Optional playable character' },
-  { id: 'juan',     label: 'Juan Beel',             note: 'Optional playable character' },
-  { id: 'ranger',   label: 'SIM Ranger',            note: 'Classic low-poly ranger' },
+  { id: 'ghali',          label: 'Ghali Yassir Elkouhen',            note: 'Detailed V2 outfit' },
+  { id: 'ghali-classic',  label: 'Ghali Yassir Elkouhen · Original', note: 'Original outfit' },
+  { id: 'jeremiah',       label: 'Jeremiah Salazar',                 note: 'Optional playable character' },
+  { id: 'juan',           label: 'Juan Beel',                        note: 'Optional playable character' },
+  { id: 'ranger',         label: 'SIM Ranger',                       note: 'Classic low-poly ranger' },
 ];
 
 export const COMPANION_OPTIONS = [

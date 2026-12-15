@@ -11,11 +11,14 @@ function formatTime(hour) {
 }
 
 export class PauseUI {
-  constructor({ onResume, onReset, onResetProgress }) {
+  constructor({ onResume, onReset, onResetProgress, onSave, onTitle, onDemo }) {
     this.el = document.getElementById('pause');
     this.onResume = onResume;
     this.onReset = onReset;
     this.onResetProgress = onResetProgress;
+    this.onSave = onSave;
+    this.onTitle = onTitle;
+    this.onDemo = onDemo;
     this.activeTab = 'menu';
     this._toastTimer = 0;
 
@@ -66,11 +69,24 @@ export class PauseUI {
 
   _bind() {
     document.getElementById('btn-resume').addEventListener('click', () => this.onResume?.());
+    document.getElementById('btn-save-game').addEventListener('click', () => this.onSave?.());
+    document.getElementById('btn-title-screen').addEventListener('click', () => this.onTitle?.());
+    document.getElementById('btn-demo-mode').addEventListener('click', () => this.onDemo?.());
     document.getElementById('btn-reset').addEventListener('click', () => {
       this.onReset?.();
       this.onResume?.();
     });
     document.getElementById('btn-settings').addEventListener('click', () => this.selectTab('settings'));
+    document.getElementById('btn-shop').addEventListener('click', () => {
+      this.selectTab('shop');
+      this.el.querySelector('.tab[data-tab="shop"]').focus();
+    });
+    for (const button of this.el.querySelectorAll('.shop-equip')) {
+      button.addEventListener('click', () => {
+        settings.set({ playerCharacter: button.dataset.character });
+        this.toast('Outfit equipped');
+      });
+    }
     document.getElementById('btn-defaults').addEventListener('click', () => {
       settings.reset();
       this.toast('Settings reset to defaults');
@@ -136,6 +152,14 @@ export class PauseUI {
     this.invert.checked = s.invertY;
     this.hud.checked = s.showHud;
     this.help.checked = s.showHelp;
+    for (const card of this.el.querySelectorAll('.shop-card')) {
+      const equipped = card.dataset.shopCharacter === s.playerCharacter;
+      card.classList.toggle('equipped', equipped);
+      const button = card.querySelector('.shop-equip');
+      button.disabled = equipped;
+      button.textContent = equipped ? 'Currently wearing' : button.dataset.character === 'ghali'
+        ? 'Wear V2 outfit' : 'Wear original outfit';
+    }
 
     document.getElementById('out-scale').textContent = `${Math.round(s.renderScale * 100)}%`;
     document.getElementById('out-foliage').textContent = `${Math.round(s.foliageDensity * 100)}%`;
@@ -171,10 +195,15 @@ export class PauseUI {
     this.el.setAttribute('aria-hidden', 'false');
     this.selectTab(tab);
     this.sync();
-    setTimeout(() => document.getElementById('btn-resume')?.focus(), 0);
+    setTimeout(() => {
+      const target = tab === 'menu' ? document.getElementById('btn-resume')
+        : this.el.querySelector(`.tab[data-tab="${tab}"]`);
+      target?.focus();
+    }, 0);
   }
 
   close() {
+    if (this.el.contains(document.activeElement)) document.activeElement.blur();
     this.el.classList.add('hidden');
     this.el.setAttribute('aria-hidden', 'true');
     this.toastEl?.classList.add('hidden');

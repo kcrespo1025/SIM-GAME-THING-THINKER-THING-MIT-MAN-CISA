@@ -11,6 +11,16 @@ const TERRAIN_SEG = 220;
 const TOWN_CENTER_Z = -60;
 const TOWN_CLEARING_X = 32;
 const TOWN_CLEARING_Z = 31;
+const RIVER_TREE_CLEARANCE = 14;
+const RIVER_GROUND_CLEARANCE = 9;
+export const RIVER_WIDTH = 14.5;
+export const RIVER_BED_DEPTH = 1.2;
+const RIVER_SHORE_LIP = 0.18;
+const RIVER_BANK_BLEND = 5.0;
+const RIVER_PROFILE_MARGIN = 0.5;
+const RIVER_MIN_GRADE = 0.0015;
+const RIVER_MAX_GRADE = 0.045;
+const RIVER_PROFILE_SEGMENTS = 160;
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const smoothstep = (a, b, x) => {
@@ -69,6 +79,108 @@ function fbm(x, z, oct = 4) {
 }
 
 // Flat meadow around the spawn point, rolling hills and forest benches outside.
+export const RIVER_POINTS = [
+  [-55,  85], [-62,  52], [-70,  18], [-66, -8],
+  [-59, -28], [-53, -50], [-48, -72], [-42, -96],
+  [-36, -118],
+];
+let riverSurfaceLevels = null;
+let riverCenterlineSamples = null;
+
+function buildRiverSurfaceLevels() {
+  if (riverSurfaceLevels) return riverSurfaceLevels;
+
+  const candidates = RIVER_POINTS.map(([x, z], i) => {
+    const before = RIVER_POINTS[Math.max(0, i - 1)];
+    const after = RIVER_POINTS[Math.min(RIVER_POINTS.length - 1, i + 1)];
+    const tangentX = after[0] - before[0];
+    const tangentZ = after[1] - before[1];
+    const length = Math.hypot(tangentX, tangentZ) || 1;
+    const sideX = -tangentZ / length;
+    const sideZ = tangentX / length;
+    const bankProbe = RIVER_WIDTH * 0.5 + 1.5;
+    const left = baseTerrainHeightAt(x + sideX * bankProbe, z + sideZ * bankProbe);
+    const right = baseTerrainHeightAt(x - sideX * bankProbe, z - sideZ * bankProbe);
+    return Math.min(left, right) - RIVER_PROFILE_MARGIN;
+  });
+
+  riverSurfaceLevels = candidates.map((level, i) => {
+    const previous = candidates[Math.max(0, i - 1)];
+    const next = candidates[Math.min(candidates.length - 1, i + 1)];
+    const smoothed = (previous + level * 2 + next) * 0.25;
+    return Math.min(level, smoothed);
+  });
+  for (let i = riverSurfaceLevels.length - 2; i >= 0; i--) {
+    const [x0, z0] = RIVER_POINTS[i];
+    const [x1, z1] = RIVER_POINTS[i + 1];
+    const distance = Math.hypot(x1 - x0, z1 - z0);
+    riverSurfaceLevels[i] = Math.min(
+      riverSurfaceLevels[i],
+      riverSurfaceLevels[i + 1] + distance * RIVER_MAX_GRADE
+    );
+  }
+  for (let i = 1; i < riverSurfaceLevels.length; i++) {
+    const [x0, z0] = RIVER_POINTS[i - 1];
+    const [x1, z1] = RIVER_POINTS[i];
+    const distance = Math.hypot(x1 - x0, z1 - z0);
+    riverSurfaceLevels[i] = Math.min(
+      riverSurfaceLevels[i],
+      riverSurfaceLevels[i - 1] - distance * RIVER_MIN_GRADE
+    );
+  }
+  const path = new THREE.CatmullRomCurve3(
+    RIVER_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
+    false,
+    'centripetal'
+  );
+  riverCenterlineSamples = path.getSpacedPoints(RIVER_PROFILE_SEGMENTS);
+  for (let i = 0; i <= RIVER_PROFILE_SEGMENTS; i++) {
+    const t = path.getUtoTmapping(i / RIVER_PROFILE_SEGMENTS);
+    const pointIndex = Math.min(t * (RIVER_POINTS.length - 1), riverSurfaceLevels.length - 1);
+    const segment = Math.min(Math.floor(pointIndex), riverSurfaceLevels.length - 2);
+    const fraction = pointIndex - segment;
+    riverCenterlineSamples[i].y = riverSurfaceLevels[segment]
+      + (riverSurfaceLevels[segment + 1] - riverSurfaceLevels[segment]) * fraction;
+  }
+  return riverSurfaceLevels;
+}
+
+function riverProfileAt(x, z) {
+  buildRiverSurfaceLevels();
+  let bestDistanceSq = Infinity;
+  let surfaceY = riverCenterlineSamples[0].y;
+  for (let i = 0; i < RIVER_PROFILE_SEGMENTS; i++) {
+    const a = riverCenterlineSamples[i];
+    const b = riverCenterlineSamples[i + 1];
+    const minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x);
+    const minZ = Math.min(a.z, b.z), maxZ = Math.max(a.z, b.z);
+    const boxDx = x < minX ? minX - x : x > maxX ? x - maxX : 0;
+    const boxDz = z < minZ ? minZ - z : z > maxZ ? z - maxZ : 0;
+    if (boxDx * boxDx + boxDz * boxDz >= bestDistanceSq) continue;
+
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const lengthSq = dx * dx + dz * dz || 1;
+    const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / lengthSq, 0, 1);
+    const offsetX = x - (a.x + dx * t);
+    const offsetZ = z - (a.z + dz * t);
+    const distanceSq = offsetX * offsetX + offsetZ * offsetZ;
+    if (distanceSq < bestDistanceSq) {
+      bestDistanceSq = distanceSq;
+      surfaceY = a.y + (b.y - a.y) * t;
+    }
+  }
+  return { distance: Math.sqrt(bestDistanceSq), surfaceY };
+}
+
+export function riverSurfaceHeightAt(x, z) {
+  return riverProfileAt(x, z).surfaceY;
+}
+
+function riverDistance(x, z) {
+  if (x < -85 || x > -20 || z < -132 || z > 100) return Infinity;
+  return riverProfileAt(x, z).distance;
+}
+
 function baseTerrainHeightAt(x, z) {
   const r = Math.hypot(x, z);
   if (r < 23) return 0;
@@ -81,11 +193,33 @@ function baseTerrainHeightAt(x, z) {
 
   const townEdge = Math.max(Math.abs(x) / 29, Math.abs(z - TOWN_CENTER_Z) / 27);
   const townFlatten = 1 - smoothstep(0.88, 1.18, townEdge);
-  return h + (-1.6 - h) * townFlatten;
+  h = h + (-1.6 - h) * townFlatten;
+  return h;
 }
 
 function terrainHeightAt(x, z) {
-  return baseTerrainHeightAt(x, z);
+  const groundY = baseTerrainHeightAt(x, z);
+  if (x < -85 || x > -20 || z < -132 || z > 100) return groundY;
+
+  const { distance, surfaceY } = riverProfileAt(x, z);
+  const bedY = surfaceY - RIVER_BED_DEPTH;
+  const shoreY = surfaceY + RIVER_SHORE_LIP;
+  const bedRadius = RIVER_WIDTH * 0.32;
+  const waterRadius = RIVER_WIDTH * 0.5;
+  const outerRadius = waterRadius + RIVER_BANK_BLEND;
+  let channelY = groundY;
+
+  if (distance < bedRadius) {
+    channelY = bedY;
+  } else if (distance < waterRadius) {
+    const t = smoothstep(bedRadius, waterRadius, distance);
+    channelY = bedY + (shoreY - bedY) * t;
+  } else if (distance < outerRadius) {
+    const t = smoothstep(waterRadius, outerRadius, distance);
+    channelY = shoreY + (groundY - shoreY) * t;
+  }
+
+  return Math.min(groundY, channelY);
 }
 
 // ------------------------------------------------------------------ textures
@@ -154,7 +288,7 @@ function makeBarkTexture() {
   c.width = c.height = S;
   const g = c.getContext('2d');
   const rnd = mulberry32(42);
-  g.fillStyle = '#4a3a2a';
+  g.fillStyle = '#5d4a32';
   g.fillRect(0, 0, S, S);
 
   for (let i = 0; i < 850; i++) {
@@ -304,28 +438,6 @@ function makeLeafTexture(seed = 7, hue = 0) {
   return canvasTexture(c, 1, true);
 }
 
-function makeNeedleTexture() {
-  const S = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const g = c.getContext('2d');
-  const rnd = mulberry32(5150);
-  g.fillStyle = '#2f4529';
-  g.fillRect(0, 0, S, S);
-  for (let i = 0; i < 3800; i++) {
-    const x = rnd() * S, y = rnd() * S;
-    const len = 2 + rnd() * 8;
-    const v = 45 + rnd() * 74;
-    g.strokeStyle = `rgba(${(v * 0.55) | 0},${(v + 28) | 0},${(v * 0.52) | 0},${0.25 + rnd() * 0.5})`;
-    g.lineWidth = 0.6 + rnd() * 0.9;
-    g.beginPath();
-    g.moveTo(x, y);
-    g.lineTo(x + (rnd() - 0.5) * len, y - len);
-    g.stroke();
-  }
-  return canvasTexture(c, 2, true);
-}
-
 function makeTuftTexture() {
   const W = 128, H = 256;
   const c = document.createElement('canvas');
@@ -445,34 +557,6 @@ function makeSignTexture() {
 }
 
 // ------------------------------------------------------------------ geometry
-function cylinderBetween(a, b, r0, r1, segments = 6) {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = dir.length();
-  if (len < 1e-5) return null;
-  const geo = new THREE.CylinderGeometry(r1, r0, len, segments, 1, false);
-  geo.translate(0, len * 0.5, 0);
-  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-  geo.applyQuaternion(q);
-  geo.translate(a.x, a.y, a.z);
-  return geo;
-}
-
-function cardGeometry(w, h, center, rot, tint = 1) {
-  const g = new THREE.PlaneGeometry(w, h);
-  const e = new THREE.Euler(rot.x, rot.y, rot.z);
-  g.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(e));
-  g.translate(center.x, center.y, center.z);
-  if (tint !== 1) {
-    const count = g.attributes.position.count;
-    const colors = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      colors[i * 3] = tint; colors[i * 3 + 1] = tint; colors[i * 3 + 2] = tint;
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  }
-  return g;
-}
-
 function crossedCards(w, h, baseY, tint = 1) {
   const geos = [];
   for (let i = 0; i < 3; i++) {
@@ -492,156 +576,268 @@ function crossedCards(w, h, baseY, tint = 1) {
   return mergeGeometries(geos, false);
 }
 
-function buildBroadleaf(seed, variant) {
+function makeLeafBladeTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 128;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, c.width, c.height);
+  const fill = g.createLinearGradient(10, 112, 54, 12);
+  fill.addColorStop(0, '#315a2b');
+  fill.addColorStop(0.42, '#6d9a43');
+  fill.addColorStop(1, '#a3bf62');
+  g.fillStyle = fill;
+  g.beginPath();
+  g.moveTo(32, 126);
+  g.bezierCurveTo(8, 92, 3, 42, 32, 4);
+  g.bezierCurveTo(61, 42, 56, 92, 32, 126);
+  g.fill();
+  g.strokeStyle = 'rgba(32,72,29,0.82)';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.moveTo(32, 122);
+  g.quadraticCurveTo(35, 57, 32, 9);
+  g.stroke();
+  g.strokeStyle = 'rgba(225,237,157,0.48)';
+  g.lineWidth = 1;
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 6; i++) {
+      const y = 31 + i * 13;
+      const x = 32 + side * (8 + Math.sin(i / 6 * Math.PI) * 12);
+      g.beginPath();
+      g.moveTo(32, y + 9);
+      g.quadraticCurveTo((32 + x) * 0.5, y + 5, x, y);
+      g.stroke();
+    }
+  }
+  const texture = canvasTexture(c, 1, true);
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  return texture;
+}
+
+function addBranch(parts, start, end, startRadius, endRadius, radialSegments = 7) {
+  const direction = new THREE.Vector3().subVectors(end, start);
+  const length = direction.length();
+  if (length < 0.02) return;
+  const geometry = new THREE.CylinderGeometry(endRadius, startRadius, length, radialSegments, 1);
+  geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    direction.multiplyScalar(1 / length)
+  ));
+  geometry.translate(
+    (start.x + end.x) * 0.5,
+    (start.y + end.y) * 0.5,
+    (start.z + end.z) * 0.5
+  );
+  parts.push(geometry);
+}
+
+function mergeTreeParts(parts) {
+  const geometry = mergeGeometries(parts, false);
+  for (const part of parts) part.dispose();
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+function appendLeafBlade(data, base, direction, length, width, shade) {
+  direction.normalize();
+  const rotation = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    direction
+  ).multiply(new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(0, 1, 0),
+    shade.roll
+  ));
+  const shape = [
+    [0, 0, 0],
+    [-0.38, 0.48, 0.015],
+    [0, 1, 0.04],
+    [0.38, 0.48, 0.015],
+  ];
+  const uvs = [[0.5, 0], [0.08, 0.48], [0.5, 1], [0.92, 0.48]];
+  const first = data.positions.length / 3;
+  for (let i = 0; i < shape.length; i++) {
+    const [x, y, z] = shape[i];
+    const point = new THREE.Vector3(x * width, y * length, z * width)
+      .applyQuaternion(rotation)
+      .add(base);
+    data.positions.push(point.x, point.y, point.z);
+    data.uvs.push(uvs[i][0], uvs[i][1]);
+    data.colors.push(0.72 * shade.green, 0.84 * shade.green, 0.58 * shade.green);
+  }
+  data.indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+}
+
+function finishLeafGeometry(data) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(data.colors, 3));
+  geometry.setIndex(data.indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+function makeBroadleafTree(seed, form) {
   const rnd = mulberry32(seed);
-  const trunkGeos = [];
-  const height = variant === 1 ? 8.2 : variant === 2 ? 5.8 : 7.1;
-  const trunkR = variant === 1 ? 0.20 : 0.31;
-  let p = new THREE.Vector3(0, 0, 0);
-  let dir = new THREE.Vector3((rnd() - 0.5) * 0.14, 1, (rnd() - 0.5) * 0.14).normalize();
-  let r = trunkR;
-  const trunkPts = [p.clone()];
-  const segs = 5;
-  for (let i = 0; i < segs; i++) {
-    const len = (height * 0.55) / segs * (0.8 + rnd() * 0.4);
-    const p2 = p.clone().addScaledVector(dir, len);
-    const r2 = r * (0.72 + rnd() * 0.1);
-    const cyl = cylinderBetween(p, p2, r, r2, 7);
-    if (cyl) trunkGeos.push(cyl);
-    p = p2; r = r2;
-    dir.x += (rnd() - 0.5) * 0.12;
-    dir.z += (rnd() - 0.5) * 0.12;
-    dir.normalize();
-    trunkPts.push(p.clone());
+  const wood = [];
+  const leaves = { positions: [], uvs: [], colors: [], indices: [] };
+  const height = 8.6;
+  const trunkSegments = 9;
+  let trunkBase = new THREE.Vector3(0, 0, 0);
+  for (let i = 0; i < trunkSegments; i++) {
+    const y0 = i / trunkSegments * 7.15;
+    const y1 = (i + 1) / trunkSegments * 7.15;
+    const bendX = Math.sin(i * 0.52 + seed) * 0.06;
+    const bendZ = Math.cos(i * 0.41 + seed) * 0.05;
+    const start = new THREE.Vector3(trunkBase.x, y0, trunkBase.z);
+    const end = new THREE.Vector3(bendX, y1, bendZ);
+    addBranch(wood, start, end, 0.34 * (1 - i / 13), 0.34 * (1 - (i + 1) / 13), 9);
+    trunkBase.set(bendX, y1, bendZ);
+  }
+  for (let i = 0; i < 5; i++) {
+    const angle = i / 5 * Math.PI * 2 + rnd() * 0.4;
+    addBranch(
+      wood,
+      new THREE.Vector3(0, 0.18, 0),
+      new THREE.Vector3(Math.cos(angle) * 0.62, 0.04, Math.sin(angle) * 0.62),
+      0.16, 0.035, 6
+    );
   }
 
-  const branchEnds = [];
-  const branches = variant === 1 ? 3 : 5;
-  for (let i = 0; i < branches; i++) {
-    const idx = 1 + Math.floor((trunkPts.length - 2) * (0.35 + rnd() * 0.6));
-    const start = trunkPts[idx].clone();
-    const ang = rnd() * Math.PI * 2;
-    const reach = (1.1 + rnd() * 1.7) * (variant === 1 ? 0.85 : 1);
-    const end = start.clone().add(new THREE.Vector3(
-      Math.cos(ang) * reach,
-      height * (0.16 + rnd() * 0.20),
-      Math.sin(ang) * reach
-    ));
-    const bc = cylinderBetween(start, end, r * (0.55 + rnd() * 0.2), r * 0.14, 5);
-    if (bc) trunkGeos.push(bc);
-    branchEnds.push(end);
-    if (rnd() > 0.35) {
-      const e2 = end.clone().add(new THREE.Vector3(
-        (rnd() - 0.5) * 1.4, 0.6 + rnd() * 1.1, (rnd() - 0.5) * 1.4
-      ));
-      const bc2 = cylinderBetween(end, e2, r * 0.16, r * 0.05, 4);
-      if (bc2) trunkGeos.push(bc2);
-      branchEnds.push(e2);
+  const tierYs = [3.0, 3.8, 4.55, 5.25, 5.85];
+  for (let tier = 0; tier < tierYs.length; tier++) {
+    const count = 4 + (tier % 2);
+    for (let branch = 0; branch < count; branch++) {
+      const angle = branch / count * Math.PI * 2 + tier * 0.83 + rnd() * 0.18;
+      const length = (2.15 - tier * 0.19) * form.width * (0.82 + rnd() * 0.32);
+      const start = new THREE.Vector3(0, tierYs[tier], 0);
+      const end = new THREE.Vector3(
+        Math.cos(angle) * length,
+        tierYs[tier] + 0.8 + rnd() * 0.45,
+        Math.sin(angle) * length
+      );
+      addBranch(wood, start, end, 0.105 - tier * 0.012, 0.025, 6);
+      for (const t of [0.48, 0.76]) {
+        const forkStart = start.clone().lerp(end, t);
+        const side = angle + (rnd() > 0.5 ? 1 : -1) * (0.55 + rnd() * 0.3);
+        const forkEnd = forkStart.clone().add(new THREE.Vector3(
+          Math.cos(side) * length * (0.24 + rnd() * 0.08),
+          0.35 + rnd() * 0.3,
+          Math.sin(side) * length * (0.24 + rnd() * 0.08)
+        ));
+        addBranch(wood, forkStart, forkEnd, 0.042, 0.008, 5);
+      }
     }
   }
 
-  const leafGeos = [];
-  const canopyY = height * 0.72;
-  const spread = variant === 1 ? 1.5 : variant === 2 ? 2.5 : 2.1;
-  const clusters = 15;
-  for (let i = 0; i < clusters; i++) {
-    const a = rnd() * Math.PI * 2;
-    const rr = Math.sqrt(rnd()) * spread;
-    const cx = Math.cos(a) * rr;
-    const cz = Math.sin(a) * rr;
-    const cy = canopyY + (rnd() - 0.5) * height * 0.26;
-    const center = new THREE.Vector3(cx, cy, cz);
-    const size = (1.25 + rnd() * 1.25) * (variant === 2 ? 1.08 : 1);
-    for (let k = 0; k < 2; k++) {
-      leafGeos.push(cardGeometry(
-        size * (0.85 + rnd() * 0.5),
-        size * (0.7 + rnd() * 0.5),
-        center,
-        { x: (rnd() - 0.5) * 1.1, y: rnd() * Math.PI * 2, z: (rnd() - 0.5) * 1.1 },
-        0.82 + rnd() * 0.34
-      ));
+  const clusterCount = 6 + form.clusters;
+  for (let cluster = 0; cluster < clusterCount; cluster++) {
+    const angle = cluster / clusterCount * Math.PI * 2 + form.phase;
+    const ring = cluster === clusterCount - 1 ? 0 : 1;
+    const center = new THREE.Vector3(
+      Math.cos(angle) * ring * 0.82 * form.width,
+      cluster === clusterCount - 1 ? 7.05 : 5.8 + rnd() * 0.9,
+      Math.sin(angle) * ring * 0.82 * form.width
+    );
+    const rx = (cluster === clusterCount - 1 ? 1.05 : 1.2) * form.width;
+    const ry = cluster === clusterCount - 1 ? 1.45 : 1.15;
+    const rz = rx * (0.82 + rnd() * 0.28);
+    const count = Math.round(180 * form.density);
+    for (let i = 0; i < count; i++) {
+      const y = rnd() * 2 - 1;
+      const a = rnd() * Math.PI * 2;
+      const radial = Math.cbrt(rnd());
+      const offset = new THREE.Vector3(
+        Math.cos(a) * Math.sqrt(1 - y * y) * radial * rx,
+        y * radial * ry,
+        Math.sin(a) * Math.sqrt(1 - y * y) * radial * rz
+      );
+      const base = center.clone().add(offset);
+      const direction = offset.clone().normalize().multiplyScalar(0.65)
+        .add(new THREE.Vector3((rnd() - 0.5) * 0.55, 0.25 + rnd() * 0.65, (rnd() - 0.5) * 0.55));
+      appendLeafBlade(leaves, base, direction, 0.27 + rnd() * 0.2, 0.06 + rnd() * 0.045, {
+        green: 0.78 + rnd() * 0.3,
+        roll: rnd() * Math.PI * 2,
+      });
     }
-  }
-  // extra leaves on branch ends give the silhouette its shape
-  for (const end of branchEnds) {
-    const size = 1.25 + rnd() * 1.0;
-    leafGeos.push(cardGeometry(size, size * 0.8, end, { x: (rnd() - 0.5) * 0.9, y: rnd() * Math.PI * 2, z: (rnd() - 0.5) * 0.9 }, 0.9));
   }
 
   return {
-    trunk: mergeGeometries(trunkGeos, false),
-    leaves: mergeGeometries(leafGeos, false),
-    needles: null,
-    height: height * 0.9,
-    colliderRadius: trunkR * 1.4,
+    trunk: mergeTreeParts(wood),
+    foliage: finishLeafGeometry(leaves),
+    height,
   };
 }
 
-function buildPine(seed, variant) {
+function makePineTree(seed, form) {
   const rnd = mulberry32(seed);
-  const height = variant === 1 ? 10.5 : 8.4;
-  const trunkR = variant === 1 ? 0.28 : 0.23;
-  const trunkGeos = [];
-  let p = new THREE.Vector3(0, 0, 0);
-  let dir = new THREE.Vector3((rnd() - 0.5) * 0.08, 1, (rnd() - 0.5) * 0.08).normalize();
-  let r = trunkR;
-  for (let i = 0; i < 5; i++) {
-    const len = height / 5;
-    const p2 = p.clone().addScaledVector(dir, len);
-    const r2 = r * 0.70;
-    const cyl = cylinderBetween(p, p2, r, r2, 6);
-    if (cyl) trunkGeos.push(cyl);
-    p = p2; r = r2;
-    dir.x += (rnd() - 0.5) * 0.06;
-    dir.z += (rnd() - 0.5) * 0.06;
-    dir.normalize();
+  const wood = [];
+  const needles = { positions: [], uvs: [], colors: [], indices: [] };
+  const height = 9.2;
+  const trunkSegments = 11;
+  for (let i = 0; i < trunkSegments; i++) {
+    const y0 = i / trunkSegments * 8.1;
+    const y1 = (i + 1) / trunkSegments * 8.1;
+    const lean = Math.sin(i * 0.37 + seed) * 0.035;
+    addBranch(
+      wood,
+      new THREE.Vector3(Math.sin((i / trunkSegments) * 2 + seed) * 0.045, y0, 0),
+      new THREE.Vector3(lean, y1, Math.cos(i * 0.43 + seed) * 0.035),
+      0.29 * (1 - i / 13),
+      0.29 * (1 - (i + 1) / 13),
+      8
+    );
   }
 
-  const coneGeos = [];
-  const tiers = variant === 1 ? 7 : 6;
-  for (let i = 0; i < tiers; i++) {
-    const t = i / (tiers - 1);
-    const rad = (variant === 1 ? 2.15 : 1.75) * (1 - t * 0.82) * (0.9 + rnd() * 0.2);
-    const h = (variant === 1 ? 2.3 : 2.0) * (0.9 + rnd() * 0.2);
-    const y = height * 0.18 + t * height * 0.70;
-    const cone = new THREE.ConeGeometry(rad, h, 9, 1, true);
-    cone.rotateY(rnd() * Math.PI);
-    const pos = cone.attributes.position;
-    for (let v = 0; v < pos.count; v++) {
-      const x = pos.getX(v), z = pos.getZ(v);
-      const n = (hash2((x * 40) | 0, (z * 40) | 0) - 0.5) * 0.12 * rad;
-      pos.setX(v, x + n * 0.4);
-      pos.setZ(v, z + n * 0.4);
-      pos.setY(v, pos.getY(v) + (hash2((v * 3) | 0, i * 7) - 0.5) * 0.10);
-    }
-    cone.translate(0, y, 0);
-    cone.computeVertexNormals();
-    coneGeos.push(cone);
-  }
+  const tiers = 8;
+  for (let tier = 0; tier < tiers; tier++) {
+    const fraction = tier / (tiers - 1);
+    const y = 1.45 + fraction * 6.05;
+    const reach = (2.2 * Math.pow(1 - fraction, 0.82) + 0.18) * form.width;
+    const branchCount = tier < 2 ? 8 : 7;
+    for (let branch = 0; branch < branchCount; branch++) {
+      const angle = branch / branchCount * Math.PI * 2 + tier * 0.57 + form.phase;
+      const start = new THREE.Vector3(0, y, 0);
+      const end = new THREE.Vector3(
+        Math.cos(angle) * reach,
+        y - (0.42 - fraction * 0.3),
+        Math.sin(angle) * reach
+      );
+      addBranch(wood, start, end, 0.09 * (1 - fraction * 0.65), 0.012, 6);
 
-  const needleGeos = [];
-  for (let i = 0; i < tiers; i++) {
-    const t = i / (tiers - 1);
-    const y = height * 0.18 + t * height * 0.70;
-    const rad = (variant === 1 ? 2.0 : 1.6) * (1 - t * 0.8);
-    const n = 5 + ((rnd() * 3) | 0);
-    for (let k = 0; k < n; k++) {
-      const a = rnd() * Math.PI * 2;
-      const cx = Math.cos(a) * rad * (0.55 + rnd() * 0.5);
-      const cz = Math.sin(a) * rad * (0.55 + rnd() * 0.5);
-      const s = 0.8 + rnd() * 0.8;
-      needleGeos.push(cardGeometry(s * 1.4, s, new THREE.Vector3(cx, y + (rnd() - 0.5) * 0.4, cz), {
-        x: (rnd() - 0.5) * 1.0, y: a + Math.PI / 2 + (rnd() - 0.5) * 0.7, z: (rnd() - 0.5) * 1.0,
-      }, 0.8 + rnd() * 0.3));
+      for (const t of [0.32, 0.58, 0.82]) {
+        const twigBase = start.clone().lerp(end, t);
+        const twigEnd = twigBase.clone().add(new THREE.Vector3(
+          Math.cos(angle) * 0.28,
+          0.1 + rnd() * 0.14,
+          Math.sin(angle) * 0.28
+        ));
+        addBranch(wood, twigBase, twigEnd, 0.025, 0.006, 5);
+        for (let needle = 0; needle < 7; needle++) {
+          const side = angle + (needle / 7) * Math.PI * 2;
+          const direction = new THREE.Vector3(
+            Math.cos(side) * 0.72 + Math.cos(angle) * 0.4,
+            0.28 + rnd() * 0.55,
+            Math.sin(side) * 0.72 + Math.sin(angle) * 0.4
+          );
+          appendLeafBlade(needles, twigEnd, direction, 0.22 + rnd() * 0.17, 0.028 + rnd() * 0.018, {
+            green: 0.72 + rnd() * 0.34,
+            roll: rnd() * Math.PI * 2,
+          });
+        }
+      }
     }
   }
 
   return {
-    trunk: mergeGeometries(trunkGeos, false),
-    leaves: mergeGeometries(coneGeos, false),
-    needles: mergeGeometries(needleGeos, false),
-    height: height * 0.85,
-    colliderRadius: trunkR * 1.5,
+    trunk: mergeTreeParts(wood),
+    foliage: finishLeafGeometry(needles),
+    height,
   };
 }
 
@@ -779,9 +975,14 @@ export class World {
 
     this.villageCart = this._placeVillageModel(props.get('Cart'), 0, -44, 0.03, 0, false);
     this.villageCart.scale.x *= 0.8;
+    this.villageCart.updateMatrixWorld(true);
     const cartBounds = new THREE.Box3().setFromObject(this.villageCart);
     const cartSize = cartBounds.getSize(new THREE.Vector3());
-    this._cartColliderRadius = Math.max(cartSize.x, cartSize.z) * 0.5 + 0.15;
+    const initialCartY = terrainHeightAt(0, -44);
+    this._cartPositionOffset = this.villageCart.position.clone()
+      .sub(new THREE.Vector3(0, initialCartY, -44));
+    this._cartHalfX = cartSize.x * 0.5 + 0.12;
+    this._cartHalfZ = cartSize.z * 0.5 + 0.12;
     this._cartColliderHeight = cartSize.y;
     this.villageCartCollider = {
       min: new THREE.Vector3(),
@@ -879,16 +1080,58 @@ export class World {
 
     if (collidable) {
       const bounds = new THREE.Box3().setFromObject(model);
-      this._addBoxCollider(
-        (bounds.min.x + bounds.max.x) * 0.5,
-        (bounds.min.z + bounds.max.z) * 0.5,
-        (bounds.max.x - bounds.min.x) * 0.5 + 0.3,
-        (bounds.max.z - bounds.min.z) * 0.5 + 0.3,
-        bounds.min.y - 0.2,
-        bounds.max.y
-      );
+      const size = bounds.getSize(new THREE.Vector3());
+      if (size.x > 5 && size.z > 5 && size.y > 3) {
+        this._addBuildingColliders(bounds, rotation);
+      } else {
+        this._addBoxCollider(
+          (bounds.min.x + bounds.max.x) * 0.5,
+          (bounds.min.z + bounds.max.z) * 0.5,
+          size.x * 0.5 + 0.08,
+          size.z * 0.5 + 0.08,
+          bounds.min.y - 0.05,
+          bounds.max.y
+        );
+      }
     }
     return model;
+  }
+
+  _addBuildingColliders(bounds, rotation) {
+    const minX = bounds.min.x, maxX = bounds.max.x;
+    const minZ = bounds.min.z, maxZ = bounds.max.z;
+    const centerX = (minX + maxX) * 0.5;
+    const centerZ = (minZ + maxZ) * 0.5;
+    const halfX = (maxX - minX) * 0.5;
+    const halfZ = (maxZ - minZ) * 0.5;
+    const minY = bounds.min.y - 0.05;
+    const maxY = bounds.max.y;
+    const wall = 0.48;
+    const doorHalf = 0.9;
+    const add = (x, z, hx, hz) => {
+      if (hx > 0.02 && hz > 0.02) this._addBoxCollider(x, z, hx, hz, minY, maxY);
+    };
+
+    add(centerX, minZ + wall * 0.5, Math.max(0.02, halfX - wall * 0.5), wall * 0.5);
+    add(centerX, maxZ - wall * 0.5, Math.max(0.02, halfX - wall * 0.5), wall * 0.5);
+
+    if (Math.abs(Math.sin(rotation)) >= Math.abs(Math.cos(rotation))) {
+      const frontSign = Math.sin(rotation) >= 0 ? 1 : -1;
+      const frontX = frontSign > 0 ? maxX - wall * 0.5 : minX + wall * 0.5;
+      const backX = frontSign > 0 ? minX + wall * 0.5 : maxX - wall * 0.5;
+      add(backX, centerZ, wall * 0.5, halfZ);
+      const sideLength = Math.max(0, halfZ - doorHalf);
+      add(frontX, minZ + sideLength * 0.5, wall * 0.5, sideLength * 0.5);
+      add(frontX, maxZ - sideLength * 0.5, wall * 0.5, sideLength * 0.5);
+    } else {
+      const frontSign = Math.cos(rotation) >= 0 ? 1 : -1;
+      const frontZ = frontSign > 0 ? maxZ - wall * 0.5 : minZ + wall * 0.5;
+      const backZ = frontSign > 0 ? minZ + wall * 0.5 : maxZ - wall * 0.5;
+      add(centerX, backZ, halfX, wall * 0.5);
+      const sideLength = Math.max(0, halfX - doorHalf);
+      add(minX + sideLength * 0.5, frontZ, sideLength * 0.5, wall * 0.5);
+      add(maxX - sideLength * 0.5, frontZ, sideLength * 0.5, wall * 0.5);
+    }
   }
 
   _cloneVillageCharacter(source) {
@@ -1506,19 +1749,27 @@ export class World {
     const cartZ = cartPoint.z;
     const cartY = terrainHeightAt(cartX, cartZ);
 
-    this.villageCart.position.set(cartX, cartY, cartZ);
+    this.villageCart.position.set(
+      cartX + this._cartPositionOffset.x,
+      cartY + this._cartPositionOffset.y,
+      cartZ + this._cartPositionOffset.z
+    );
     const cartForward = tangent.clone().multiplyScalar(direction);
     const yaw = Math.atan2(cartForward.x, cartForward.z);
     this.villageCart.rotation.y = yaw + Math.PI;
+    const halfX = Math.abs(Math.cos(yaw)) * this._cartHalfX
+      + Math.abs(Math.sin(yaw)) * this._cartHalfZ;
+    const halfZ = Math.abs(Math.sin(yaw)) * this._cartHalfX
+      + Math.abs(Math.cos(yaw)) * this._cartHalfZ;
     this.villageCartCollider.min.set(
-      cartX - this._cartColliderRadius,
+      cartX - halfX,
       cartY,
-      cartZ - this._cartColliderRadius
+      cartZ - halfZ
     );
     this.villageCartCollider.max.set(
-      cartX + this._cartColliderRadius,
+      cartX + halfX,
       cartY + this._cartColliderHeight,
-      cartZ + this._cartColliderRadius
+      cartZ + halfZ
     );
 
     const pusher = this.villagePusher;
@@ -1793,6 +2044,7 @@ export class World {
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
     const c = new THREE.Color();
+    const riverBedColor = new THREE.Color(0x665d46);
 
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
@@ -1805,6 +2057,8 @@ export class World {
       const shade = 0.86 + n * 0.26;
       c.setRGB(shade, shade * (0.99 + n * 0.02), shade * 0.92);
       if (dry > 0.001) c.lerp(new THREE.Color(0xc9bb86), dry * 0.30);
+      const riverBed = 1 - smoothstep(4.5, 7.0, riverDistance(x, z));
+      if (riverBed > 0) c.lerp(riverBedColor, riverBed * 0.82);
       colors[i * 3] = c.r;
       colors[i * 3 + 1] = c.g;
       colors[i * 3 + 2] = c.b;
@@ -1835,6 +2089,35 @@ export class World {
     under.rotation.x = -Math.PI / 2;
     under.position.y = -12;
     this.scene.add(under);
+  }
+
+  _pathCurve() {
+    // A gentle dirt trail from the spawn meadow down toward the village.
+    return new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.4, 0, 28),
+      new THREE.Vector3(1.6, 0, 10),
+      new THREE.Vector3(-0.8, 0, -6),
+      new THREE.Vector3(1.2, 0, -24),
+      new THREE.Vector3(0.0, 0, -42),
+      new THREE.Vector3(0.6, 0, -58),
+      new THREE.Vector3(-1.4, 0, -74),
+      new THREE.Vector3(0.0, 0, -92),
+    ]);
+  }
+
+  _pathParameterAtZ(z) {
+    // Map a world Z to an approximate curve parameter t (used for village NPC routing).
+    const curve = this.pathCurve || this._pathCurve();
+    let bestT = 0;
+    let bestDist = Infinity;
+    const samples = 240;
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const p = curve.getPoint(t);
+      const d = Math.abs(p.z - z);
+      if (d < bestDist) { bestDist = d; bestT = t; }
+    }
+    return bestT;
   }
 
   _buildPath() {
@@ -1894,76 +2177,72 @@ export class World {
   _buildForest() {
     const rnd = mulberry32(90210);
     const treeTypes = [
-      buildBroadleaf(11, 0),
-      buildBroadleaf(29, 1),
-      buildBroadleaf(53, 2),
-      buildPine(71, 0),
-      buildPine(97, 1),
-    ];
+      makeBroadleafTree(71, { width: 0.92, density: 0.92, clusters: 0, phase: 0 }),
+      makeBroadleafTree(83, { width: 1.08, density: 1.0, clusters: 1, phase: 0.7 }),
+      makeBroadleafTree(97, { width: 1.2, density: 0.84, clusters: 2, phase: 1.4 }),
+      makePineTree(113, { width: 0.92, phase: 0.35 }),
+      makePineTree(127, { width: 1.12, phase: 1.2 }),
+    ].map((tree, i) => ({
+      trunk: tree.trunk,
+      leaves: tree.foliage,
+      height: tree.height,
+      colliderRadius: i < 3 ? 0.36 : 0.3,
+      pine: i >= 3,
+    }));
 
-    const leafTexA = makeLeafTexture(7, 0);
-    const leafTexB = makeLeafTexture(19, 8);
-    const needleTex = makeNeedleTexture();
+    const leafTex = makeLeafTexture(7, 0);
+    const bladeTex = makeLeafBladeTexture();
     const barkTex = makeBarkTexture();
-
+    const barkBump = barkTex.clone();
+    barkBump.colorSpace = THREE.NoColorSpace;
+    barkBump.needsUpdate = true;
     const barkMat = new THREE.MeshStandardMaterial({
       map: barkTex,
+      bumpMap: barkBump,
+      bumpScale: 0.12,
       color: 0x8a6d4f,
-      roughness: 0.98,
-      metalness: 0.0,
+      roughness: 0.96,
+      metalness: 0,
     });
-
-    const leafMatA = new THREE.MeshStandardMaterial({
-      map: leafTexA,
-      alphaTest: 0.38,
+    const broadleafMat = new THREE.MeshStandardMaterial({
+      map: bladeTex,
+      vertexColors: true,
+      alphaTest: 0.24,
       side: THREE.DoubleSide,
-      roughness: 0.92,
-      metalness: 0.0,
+      roughness: 0.82,
+      metalness: 0,
     });
-    const leafMatB = new THREE.MeshStandardMaterial({
-      map: leafTexB,
-      alphaTest: 0.38,
+    const pineMat = new THREE.MeshStandardMaterial({
+      map: bladeTex,
+      vertexColors: true,
+      alphaTest: 0.2,
       side: THREE.DoubleSide,
-      roughness: 0.92,
-      metalness: 0.0,
+      roughness: 0.86,
+      metalness: 0,
     });
-    const needleMat = new THREE.MeshStandardMaterial({
-      map: needleTex,
-      color: 0x84a070,
-      roughness: 0.95,
-      metalness: 0.0,
+    const broadleafDepth = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      map: bladeTex,
+      alphaTest: 0.24,
     });
-    const needleCardMat = new THREE.MeshStandardMaterial({
-      map: leafTexB,
-      color: 0x8aa574,
-      alphaTest: 0.42,
-      side: THREE.DoubleSide,
-      roughness: 0.95,
-      metalness: 0.0,
+    const pineDepth = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      map: bladeTex,
+      alphaTest: 0.2,
     });
     const bushMat = new THREE.MeshStandardMaterial({
-      map: leafTexB,
+      map: leafTex,
       alphaTest: 0.38,
       side: THREE.DoubleSide,
       roughness: 0.92,
-      metalness: 0.0,
+      metalness: 0,
     });
 
-    this._windify(leafMatA, 0.008);
-    this._windify(leafMatB, 0.007);
-    this._windify(needleCardMat, 0.006);
+    this._windify(broadleafMat, 0.014);
+    this._windify(pineMat, 0.006);
+    this._windify(broadleafDepth, 0.014);
+    this._windify(pineDepth, 0.006);
     this._windify(bushMat, 0.05);
-
-    const leafDepth = new THREE.MeshDepthMaterial({
-      depthPacking: THREE.RGBADepthPacking,
-      map: leafTexA,
-      alphaTest: 0.38,
-    });
-    const leafDepthB = new THREE.MeshDepthMaterial({
-      depthPacking: THREE.RGBADepthPacking,
-      map: leafTexB,
-      alphaTest: 0.38,
-    });
 
     // collect instance transforms per type
     const perType = treeTypes.map(() => []);
@@ -1975,7 +2254,7 @@ export class World {
       const radius = 25 + Math.pow(rnd(), 0.72) * 138;
       const x = Math.cos(ang) * radius;
       const z = Math.sin(ang) * radius;
-      if (inTownClearing(x, z)) continue;
+      if (inTownClearing(x, z) || riverDistance(x, z) < RIVER_TREE_CLEARANCE) continue;
 
       let density;
       if (radius < 29) density = 0.05;
@@ -1991,9 +2270,9 @@ export class World {
       if (y > 13) continue;
 
       const isPine = fbm(x * 0.021 + 4, z * 0.021 + 9, 2) > 0.53 || radius > 115;
-      let typeIdx;
-      if (isPine) typeIdx = rnd() > 0.45 ? 3 : 4;
-      else typeIdx = (rnd() * 3) | 0;
+      const typeIdx = isPine
+        ? 3 + (rnd() < 0.5 ? 0 : 1)
+        : Math.floor(rnd() * 3);
 
       const scale = 0.78 + rnd() * 0.82;
       const rot = rnd() * Math.PI * 2;
@@ -2007,7 +2286,7 @@ export class World {
       if (radius < 105) colliderCandidates.push({ x, z, y, scale, rot, typeIdx });
     }
 
-    // build one instanced mesh pair per tree type
+    // Keep tree geometry shared and batch each silhouette into instanced meshes.
     treeTypes.forEach((type, ti) => {
       const list = perType[ti];
       if (!list.length) return;
@@ -2018,47 +2297,31 @@ export class World {
       trunk.instanceMatrix.setUsage(THREE.StaticDrawUsage);
       trunk.frustumCulled = false;
 
-      const leafMat = ti === 1 ? leafMatB : leafMatA;
-      const foliage = new THREE.InstancedMesh(type.leaves, leafMat, list.length);
+      const foliage = new THREE.InstancedMesh(
+        type.leaves,
+        type.pine ? pineMat : broadleafMat,
+        list.length
+      );
       foliage.castShadow = true;
       foliage.receiveShadow = true;
       foliage.frustumCulled = false;
-      foliage.customDepthMaterial = ti === 1 ? leafDepthB : leafDepth;
-
-      let needleMesh = null;
-      if (type.needles) {
-        needleMesh = new THREE.InstancedMesh(type.needles, needleCardMat, list.length);
-        needleMesh.castShadow = true;
-        needleMesh.receiveShadow = true;
-        needleMesh.frustumCulled = false;
-        needleMesh.customDepthMaterial = leafDepthB;
-      }
+      foliage.customDepthMaterial = type.pine ? pineDepth : broadleafDepth;
 
       const color = new THREE.Color();
       list.forEach((inst, i) => {
         trunk.setMatrixAt(i, inst.m);
         foliage.setMatrixAt(i, inst.m);
-        if (needleMesh) needleMesh.setMatrixAt(i, inst.m);
-
         const baseTint = inst.tint;
-        if (ti === 3 || ti === 4) color.setRGB(0.72 + baseTint * 0.22, 0.86 + baseTint * 0.14, 0.66 + baseTint * 0.18);
-        else color.setRGB(0.82 + baseTint * 0.22, 0.94 + baseTint * 0.12, 0.68 + baseTint * 0.20);
+        color.setRGB(0.78 + baseTint * 0.2, 0.9 + baseTint * 0.12, 0.7 + baseTint * 0.18);
         foliage.setColorAt(i, color);
-        if (needleMesh) needleMesh.setColorAt(i, color);
       });
       trunk.instanceMatrix.needsUpdate = true;
       foliage.instanceMatrix.needsUpdate = true;
       foliage.instanceColor.needsUpdate = true;
-      if (needleMesh) {
-        needleMesh.instanceMatrix.needsUpdate = true;
-        needleMesh.instanceColor.needsUpdate = true;
-      }
 
       this.scene.add(trunk, foliage);
-      if (needleMesh) this.scene.add(needleMesh);
-
       this._treeSets.push({
-        meshes: [trunk, foliage, ...(needleMesh ? [needleMesh] : [])],
+        meshes: [trunk, foliage],
         count: list.length,
       });
     });
@@ -2072,17 +2335,8 @@ export class World {
     }
 
     // distant silhouette forest
-    const farMat = new THREE.MeshStandardMaterial({ color: 0x52684a, roughness: 1 });
-    const farTrunkMat = new THREE.MeshStandardMaterial({ color: 0x5a4936, roughness: 1 });
-    const farCone = new THREE.ConeGeometry(1.35, 5.2, 6);
-    farCone.translate(0, 4.0, 0);
-    const farTrunk = new THREE.CylinderGeometry(0.18, 0.28, 3.2, 5);
-    farTrunk.translate(0, 1.6, 0);
     const farCount = 430;
-    const farLeaves = new THREE.InstancedMesh(farCone, farMat, farCount);
-    const farTrunks = new THREE.InstancedMesh(farTrunk, farTrunkMat, farCount);
-    farLeaves.frustumCulled = false;
-    farTrunks.frustumCulled = false;
+    const farInstances = treeTypes.map(() => []);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const s = new THREE.Vector3();
@@ -2091,20 +2345,50 @@ export class World {
       const rr = 145 + Math.pow(rnd(), 0.6) * 115;
       const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
       const y = terrainHeightAt(x, z);
-      const sc = 1.0 + rnd() * 1.4;
+      const sc = 0.68 + rnd() * 0.9;
+      const typeIdx = rnd() < 0.48 ? Math.floor(rnd() * 3) : 3 + (rnd() < 0.5 ? 0 : 1);
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * Math.PI * 2);
-      s.set(sc, sc * (0.85 + rnd() * 0.35), sc);
+      s.set(sc * (0.82 + rnd() * 0.28), sc * (0.88 + rnd() * 0.24), sc);
       m.compose(new THREE.Vector3(x, y, z), q, s);
-      farLeaves.setMatrixAt(i, m);
-      farTrunks.setMatrixAt(i, m);
+      farInstances[typeIdx].push({
+        matrix: m.clone(),
+        tint: 0.72 + rnd() * 0.25,
+      });
     }
-    farLeaves.instanceMatrix.needsUpdate = true;
-    farTrunks.instanceMatrix.needsUpdate = true;
-    this.scene.add(farLeaves, farTrunks);
-    this.farForest = { leaves: farLeaves, trunks: farTrunks };
+    const farMeshes = [];
+    farInstances.forEach((instances, ti) => {
+      if (!instances.length) return;
+      const type = treeTypes[ti];
+      const trunks = new THREE.InstancedMesh(type.trunk, barkMat, instances.length);
+      const foliage = new THREE.InstancedMesh(
+        type.leaves,
+        type.pine ? pineMat : broadleafMat,
+        instances.length
+      );
+      trunks.frustumCulled = false;
+      foliage.frustumCulled = false;
+      foliage.customDepthMaterial = type.pine ? pineDepth : broadleafDepth;
+      const tint = new THREE.Color();
+      instances.forEach((instance, i) => {
+        trunks.setMatrixAt(i, instance.matrix);
+        foliage.setMatrixAt(i, instance.matrix);
+        tint.setRGB(
+          0.82 + instance.tint * 0.16,
+          0.88 + instance.tint * 0.12,
+          0.72 + instance.tint * 0.2
+        );
+        foliage.setColorAt(i, tint);
+      });
+      trunks.instanceMatrix.needsUpdate = true;
+      foliage.instanceMatrix.needsUpdate = true;
+      foliage.instanceColor.needsUpdate = true;
+      this.scene.add(trunks, foliage);
+      farMeshes.push(trunks, foliage);
+    });
+    this.farForest = { meshes: farMeshes };
 
     // bushes at the tree line (instanced to keep draw calls low)
-    const bushGeo = crossedCards(1.5, 1.15, 0.05, 0.92);
+    const bushGeo = crossedCards(1.5, 1.15, 0.05);
     const BUSH_COUNT = 240;
     const bushes = new THREE.InstancedMesh(bushGeo, bushMat, BUSH_COUNT);
     bushes.frustumCulled = false;
@@ -2116,7 +2400,7 @@ export class World {
       const a = rnd() * Math.PI * 2;
       const rr = 24 + Math.pow(rnd(), 0.7) * 84;
       const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-      if (inTownClearing(x, z)) continue;
+      if (inTownClearing(x, z) || riverDistance(x, z) < RIVER_GROUND_CLEARANCE + 1.5) continue;
       const y = terrainHeightAt(x, z);
       const scale = 0.6 + rnd() * 1.15;
       bushDummy.position.set(x, y, z);
@@ -2203,7 +2487,8 @@ export class World {
           const z = radicalInverse(i + 1, 3) * CHUNK_SIZE;
           const worldX = originX + x;
           const worldZ = originZ + z;
-          if (inTownClearing(worldX, worldZ)) continue;
+          if (inTownClearing(worldX, worldZ) ||
+              riverDistance(worldX, worldZ) < RIVER_GROUND_CLEARANCE) continue;
           const y = terrainHeightAt(worldX, worldZ);
           const seed = chunkId * GRASS_CAPACITY + i;
           const scale = 0.48 + hash2(seed, 91) * 0.82;
@@ -2224,7 +2509,8 @@ export class World {
           const z = radicalInverse(i + 1, 7) * CHUNK_SIZE;
           const worldX = originX + x;
           const worldZ = originZ + z;
-          if (inTownClearing(worldX, worldZ)) continue;
+          if (inTownClearing(worldX, worldZ) ||
+              riverDistance(worldX, worldZ) < RIVER_GROUND_CLEARANCE) continue;
           const y = terrainHeightAt(worldX, worldZ);
           const seed = chunkId * FLOWER_CAPACITY + i + 0x10000;
           const scale = 0.7 + hash2(seed, 39) * 0.72;
@@ -2270,7 +2556,8 @@ export class World {
       const a = rnd() * Math.PI * 2;
       const rr = 23 + Math.pow(rnd(), 0.75) * 74;
       const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-      if (inTownClearing(x, z)) continue;
+      if (inTownClearing(x, z) ||
+          riverDistance(x, z) < RIVER_GROUND_CLEARANCE + 1.5) continue;
       const y = terrainHeightAt(x, z);
       fernDummy.position.set(x, y, z);
       fernDummy.rotation.set(0, rnd() * Math.PI * 2, 0);
@@ -2330,7 +2617,7 @@ export class World {
       const a = rnd() * Math.PI * 2;
       const rr = nearSpawn ? 7 + rnd() * 17 : 16 + Math.pow(rnd(), 0.7) * 100;
       const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-      if (inTownClearing(x, z)) continue;
+      if (inTownClearing(x, z) || riverDistance(x, z) < 10) continue;
       const y = terrainHeightAt(x, z);
       const sx = 0.35 + rnd() * (nearSpawn ? 1.8 : 1.15);
       const sy = sx * (0.52 + rnd() * 0.4);
@@ -2365,7 +2652,7 @@ export class World {
       const a = rnd() * Math.PI * 2;
       const rr = 22 + rnd() * 55;
       const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-      if (inTownClearing(x, z)) continue;
+      if (inTownClearing(x, z) || riverDistance(x, z) < 12) continue;
       const y = terrainHeightAt(x, z);
       const len = 3.2 + rnd() * 3.4;
       const rad = 0.25 + rnd() * 0.18;
@@ -2531,8 +2818,7 @@ export class World {
     }
     if (this.farForest) {
       const show = quality !== 'low';
-      this.farForest.leaves.visible = show;
-      this.farForest.trunks.visible = show;
+      for (const mesh of this.farForest.meshes) mesh.visible = show;
     }
 
     const grassFactor = quality === 'low' ? 0.35 : quality === 'medium' ? 0.65 : 1;
@@ -2626,10 +2912,37 @@ export class World {
     if (!paused) {
       this._updateBirds(elapsed);
       this._updateVillageLife(dt, elapsed);
+      this._separatePlayerFromCart(player);
       this._updateVillageAmbience(elapsed);
     }
     this._animatePrizeBox(dt);
     this._animateQuizHost(dt);
+  }
+
+  _separatePlayerFromCart(player) {
+    const collider = this.villageCartCollider;
+    if (!collider || player.fly ||
+        player.pos.y + player.height <= collider.min.y ||
+        player.pos.y >= collider.max.y) return;
+
+    const minX = collider.min.x - player.radius;
+    const maxX = collider.max.x + player.radius;
+    const minZ = collider.min.z - player.radius;
+    const maxZ = collider.max.z + player.radius;
+    if (player.pos.x <= minX || player.pos.x >= maxX ||
+        player.pos.z <= minZ || player.pos.z >= maxZ) return;
+
+    const exits = [
+      { axis: 'x', value: minX, distance: player.pos.x - minX },
+      { axis: 'x', value: maxX, distance: maxX - player.pos.x },
+      { axis: 'z', value: minZ, distance: player.pos.z - minZ },
+      { axis: 'z', value: maxZ, distance: maxZ - player.pos.z },
+    ];
+    exits.sort((a, b) => a.distance - b.distance);
+    const exit = exits[0];
+    player.pos[exit.axis] = exit.value;
+    player.vel[exit.axis] = 0;
+    player.root.position.copy(player.pos);
   }
 
   _updateBirds(elapsed) {
@@ -2646,6 +2959,14 @@ export class World {
 
   terrainHeightAt(x, z) {
     return terrainHeightAt(x, z);
+  }
+
+  riverSurfaceHeightAt(x, z) {
+    return riverSurfaceHeightAt(x, z);
+  }
+
+  riverDistanceAt(x, z) {
+    return riverDistance(x, z);
   }
 
   surfaceAt(x, z, maxY = Infinity, radius = 0.34) {

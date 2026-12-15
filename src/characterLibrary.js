@@ -5,13 +5,13 @@ import { MeshoptDecoder } from '../vendor/libs/meshopt_decoder.module.js';
 import { retargetClips } from './retarget.js';
 import { CharacterAvatar } from './avatar.js';
 
-const CHARACTER_GLB = './models/character.glb';
 const ANIMS_GLB = './models/Soldier.glb';
 
 const SOURCES = {
-  ghali:    { height: 1.82, palette: null },
-  jeremiah: { file: './Temp/Jeremiah Salazar.glb', height: 1.80, palette: null },
-  juan:     { file: './Temp/JuanBeel.glb',         height: 1.86, palette: null },
+  ghali:          { file: './Ghali Yassir Elkouhen V2.glb', height: 1.82, palette: null },
+  'ghali-classic': { file: './models/character.glb',        height: 1.82, palette: null },
+  jeremiah:       { file: './Temp/Jeremiah Salazar.glb',    height: 1.58, palette: null },
+  juan:           { file: './Temp/JuanBeel.glb',            height: 1.86, palette: null },
 };
 
 function makeGLTFLoader() {
@@ -45,7 +45,7 @@ export class CharacterLibrary {
       gltfLoader.loadAsync(ANIMS_GLB, (e) => {
         if (e?.total) onProgress('loading animation rig…', 0.12 + 0.12 * (e.loaded / e.total));
       }),
-      gltfLoader.loadAsync(CHARACTER_GLB, (e) => {
+      gltfLoader.loadAsync(SOURCES.ghali.file, (e) => {
         if (e?.total) onProgress('loading Ghali…', 0.24 + 0.18 * (e.loaded / e.total));
       }),
     ]);
@@ -53,14 +53,15 @@ export class CharacterLibrary {
     this.soldierScene = soldier.scene;
     this.soldierClips = soldier.animations || [];
 
+    normalizeMixamoBoneNames(ghaliGlb.scene);
     this.sources.set('ghali', {
       scene: ghaliGlb.scene,
       textured: true,
-      palette: null,
-      height: 1.82,
+      palette: SOURCES.ghali.palette,
+      height: SOURCES.ghali.height,
     });
 
-    const keys = ['jeremiah', 'juan'];
+    const keys = ['ghali-classic', 'jeremiah', 'juan'];
     let done = 0;
     await Promise.all(keys.map(async (key) => {
       const cfg = SOURCES[key];

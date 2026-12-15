@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SIM — Wilds</title>
+  <title>Fallen Honor: Broken Valor — GitHub launcher</title>
   <style>
     html, body {
       width: 100%;
@@ -22,7 +22,7 @@
   </style>
 </head>
 <body>
-  <p id="load-status" role="status">Loading SIM from GitHub…</p>
+  <p id="load-status" role="status">Loading the latest Fallen Honor build from GitHub…</p>
   <script>
     (async () => {
       const base = 'https://raw.githubusercontent.com/kcrespo1025/SIM-GAME-THING-THINKER-THING-MIT-MAN-CISA/main/';
@@ -51,6 +51,7 @@
         const refresh = ${JSON.stringify(refresh)};
         const moduleUrls = new Map();
         const importPattern = /(?:^|\\n)\\s*(?:import|export)\\s+(?:[^;'"]*?\\s+from\\s*)?(["'])([^"']+)\\1\\s*;?/gm;
+        const dynamicImportPattern = /\\bimport\\s*\\(\\s*(["'])([^"']+)\\1\\s*\\)/g;
         const runtimeUrl = new URL(runtimeBase);
 
         function cacheBustedUrl(input) {
@@ -98,6 +99,9 @@
             }
 
             let source = await response.text();
+            source = source.replace(dynamicImportPattern, (_match, _quote, specifier) =>
+              \`globalThis.__simRemoteImport(\${JSON.stringify(specifier)}, \${JSON.stringify(moduleUrl)})\`
+            );
             const imports = [];
             importPattern.lastIndex = 0;
             let match;
@@ -130,6 +134,11 @@
           moduleUrls.set(moduleUrl, pendingUrl);
           return pendingUrl;
         }
+
+        globalThis.__simRemoteImport = async (specifier, parentUrl) => {
+          const dependencyUrl = new URL(specifier, parentUrl).href;
+          return import(await createModuleUrl(dependencyUrl));
+        };
 
         try {
           await import(await createModuleUrl(new URL('src/main.js', runtimeBase).href));

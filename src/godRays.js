@@ -43,8 +43,8 @@ export class GodRayPass {
           vec2 toLight = uLightPosition - vUv;
           float shafts = 0.0;
 
-          for (int i = 1; i <= 24; i++) {
-            float t = float(i) / 24.0;
+          for (int i = 1; i <= 12; i++) {
+            float t = float(i) / 12.0;
             vec2 sampleUv = vUv + toLight * t;
             float depth = texture2D(tDepth, sampleUv).r;
             float sky = smoothstep(0.9996, 1.0, depth);
@@ -61,7 +61,7 @@ export class GodRayPass {
           float beamWave = 0.5 + 0.5 * cos(angle * 11.0 + sin(angle * 3.0) * 0.45);
           float beamPattern = 0.35 + 0.9 * pow(beamWave, 6.0);
           vec3 rayColor = vec3(1.0, 0.83, 0.62);
-          gl_FragColor = vec4(base.rgb + rayColor * shafts * beamPattern * (0.38 / 24.0) * uIntensity * fade * clearAir, base.a);
+          gl_FragColor = vec4(base.rgb + rayColor * shafts * beamPattern * (0.38 / 12.0) * uIntensity * fade * clearAir, base.a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -81,8 +81,8 @@ export class GodRayPass {
   resize() {
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     this.target.setSize(
-      Math.max(1, Math.floor(size.x * 0.5)),
-      Math.max(1, Math.floor(size.y * 0.5))
+      Math.max(1, Math.floor(size.x * 0.4)),
+      Math.max(1, Math.floor(size.y * 0.4))
     );
   }
 

@@ -46,8 +46,12 @@ export class Companion {
   }
 
   update(dt, player) {
-    dt = Math.min(dt, 1 / 30);
+    const steps = Math.max(1, Math.ceil(dt * 60));
+    const stepDt = dt / steps;
+    for (let i = 0; i < steps; i++) this._updateStep(stepDt, player);
+  }
 
+  _updateStep(dt, player) {
     // ---- follow logic ---------------------------------------------------
     let diff = player.facing - this._heading;
     while (diff > Math.PI) diff -= Math.PI * 2;
